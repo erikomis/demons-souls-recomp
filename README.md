@@ -1,14 +1,14 @@
 # Demon's Souls — native PC port (ps3recomp)
 
-A native Windows build of **Demon's Souls** (PS3, USA, **BLUS-30443**). The game's PPU and SPU code is statically
+A native Windows build of **Demon's Souls** (PS3, USA **BLUS-30443** or Europe **BLES-00932**). The game's PPU and SPU code is statically
 recompiled to C/C++ with [ps3recomp](https://github.com/sp00nznet/ps3recomp) and runs as a normal x64 program
 on a PS3 runtime and a Direct3D 12 renderer. It is not an emulator.
 
 > **No game files are included.** This repo holds only tools, patches and build scripts. SETUP builds the game
 > on your PC from **your own disc image**.
 
-**Community Discord:** [discord.gg/gTvrZZ75G](https://discord.gg/gTvrZZ75G) for questions, setup help and
-screenshots. Bug reports with a REPORT.bat zip are best as a GitHub issue. Thanks to MrSuS60 for having me in their Discord, and a special thanks to zackage7 who has been an immense help in testing and polishing.
+**Community Discord:** [[discord.gg/gTvrZZ75G](https://discord.gg/gTvrZZ75G)] for questions, setup help and
+screenshots. Bug reports with a REPORT.bat zip are best as a GitHub issue. Thanks to MrSuS60 for having me in their Discord, and a special thanks to zackcage6 who has been an immense help in testing and polishing.
 
 ## Project metadata
 
@@ -21,12 +21,17 @@ updated when the project status, supported game version or target platforms chan
 - **The whole game is playable**, with sound, music and movies, on keyboard + mouse or an Xbox controller.
 - **60 fps** is recommended (50 on a 100 Hz screen). 30, uncapped and any custom rate work too. Above 60 fps
   there are still known bugs, such as the sound drifting out of sync.
-- **No online play yet.** Multiplayer comes once the game is optimised.
+- **A custom Arabic translation** (USA disc): menus, items, dialogue and subtitles right to left, an Arabic title
+  logo and movie, built from your own game files. Made with the help of **MrSuS60** and **zackcage6**, and other native speakers from the Discord. Pick it under **Language** in the launcher; see
+  [Arabic translation](#arabic-translation-usa-disc-experimental).
+- **Seamless co-op is being worked on.** Friends join your world without soul signs, stay through boss fights
+  and follow you between areas. The connection is confirmed working; the remaining bugs are being ironed out.
+  It isn't in a release yet.
 - **Plays smoothly on Windows, macOS and Linux.** The **Steam Deck** is playable too: not perfectly optimised
   yet, but very good in most areas. The full development log is [docs/NOTES.md](docs/NOTES.md).
 - **Android (arm64) is in an early phase.** It boots into the game and plays at 30 fps on a Pixel 10 Pro XL,
   with a controller or touch controls. The main target is the AYN Thor, which I don't own yet, so it is
-  untested there. See [Android](#android-experimental).
+  untested there. See [Android](#android-experimental). Due to some recent unexpected expenses, the AYN Thor testing has been put on hold for a while.
 
 Hit a stutter or crash? Press **F8** when it happens and run `REPORT.bat` afterwards
 ([details](#reporting-stutters-and-crashes)).
@@ -35,9 +40,11 @@ Hit a stutter or crash? Press **F8** when it happens and run `REPORT.bat` afterw
 
 - **Windows 10/11 x64** with a **Direct3D 12** GPU. AVX2 is used if your CPU has it (Haswell / Ryzen or newer).
 - About **14 GB** free disk space.
-- **Your disc image** of Demon's Souls USA (BLUS-30443): a `.iso`, a Redump `.zip`, or a dumped folder with
-  `PS3_GAME` in it. An encrypted image also needs its **disc key**: the `.dkey` file from the dump, or the
-  "Disc Key" line on [Redump's page for this disc](http://redump.org/disc/16199/).
+- **Your disc image** of Demon's Souls USA (BLUS-30443) or Europe (BLES-00932): a `.iso`, a Redump `.zip`, or a
+  dumped folder with `PS3_GAME` in it. An encrypted image also needs its **disc key**: the `.dkey` file from the
+  dump, or the "Disc Key" line on Redump's page for the disc ([USA](http://redump.org/disc/16199/),
+  [Europe](http://redump.org/disc/28776/)). SETUP tells the two apart by itself. See
+  [European disc](#european-disc-bles-00932).
 - **Nothing else.** SETUP downloads what is missing into `deps\`, with no installer or admin rights: portable
   Python and Git, the PS3 keys for `EBOOT.BIN` (from [RPCS3](https://rpcs3.net)'s public source, kept in
   `%LOCALAPPDATA%`), and a portable LLVM compiler with Microsoft's SDK via
@@ -134,10 +141,11 @@ settings and what is still missing: [docs/MACOS.md](docs/MACOS.md).
 It boots into the game and plays: on a Pixel 10 Pro XL (Android 17) it loads a save and holds 30 fps in game,
 with a Bluetooth controller or the on-screen touch controls. The handheld it is meant for, the **AYN Thor**,
 is untested because I don't own one yet, and other phones are untested too. No release: you build the APK
-yourself, on a Linux PC, from your own disc. **Never share the APK**: it contains the game's code.
+yourself, on a Linux PC or a Mac, from your own disc. **Never share the APK**: it contains the game's code.
 
-1. Run the native Linux steps first (`linux/native/build.sh venv game decrypt toolkit lift`): they make the
-   game files and the recompiled code from your disc image.
+1. Run the native Linux steps first (`linux/native/build.sh venv game decrypt toolkit lift`; on a Mac
+   `mac/rebuild.sh venv game decrypt toolkit lift`): they make the game files and the recompiled code from
+   your disc image.
 2. Install the Android SDK with NDK r28 and a JDK 17, then run `android/build_deps.sh` (SDL2 + glslang for
    arm64), `android/build_so.sh` (the game, ~10 minutes on an 8-core PC) and `android/build_apk.sh install`
    (with the phone connected over USB, USB debugging on).
@@ -147,6 +155,36 @@ yourself, on a Linux PC, from your own disc. **Never share the APK**: it contain
 It starts at 30 fps, with no movies, straight to the title screen. Not there yet: 60 fps, movies, the
 on-screen keyboard (the character is named "Slayer"), and rumble. Details, measurements and the open points:
 [docs/ANDROID.md](docs/ANDROID.md).
+
+### European disc (BLES-00932)
+
+SETUP builds the European release too, from your own European disc image: it reads which disc it is and uses
+`patches/lifted-code-eu.patch`, the port's edits carried over to the European EBOOT. The European game picks its
+language from the system language: pick it under **Language** in the launcher (Windows and native Linux), or set
+**`PS3_LANG=fr`** (or `de`, `es`, `it`; anything else gives English) before `PLAY.bat` / `linux/play.sh`. Notes:
+- Use a separate folder for each release. Switching one folder from one disc to the other is not supported.
+- European saves are separate from US ones (the save folders are named after the disc, BLES00932...).
+- Tested on Linux through Proton: setup, a new character into the tutorial at 30 and 60 fps, and the French text.
+  Not tested on the European release yet: boss rush, the PC Remaster mod, and the native Linux, macOS and Android
+  builds.
+
+### Arabic translation (USA disc, experimental)
+
+An Arabic translation of the USA release, made for this port with native Arabic speakers from the community
+(translations/arabic/). Pick **العربية (Arabic)** under **Language** in the launcher (Windows and native Linux) and
+press Play: the first time it is built from your own game files and installed over them (about two minutes; the
+originals are kept in `game/arabic_backup`), and choosing English puts them back. Without the launcher (or on
+macOS), with the game closed:
+- Windows: `.venv\Scripts\python translations\translations.py apply ar` (`apply en` for English)
+- Linux / macOS: `.venv/bin/python translations/translations.py apply ar`
+- Run it again after an update.
+
+It covers the menus, item text, dialogue and subtitles (right to left, Arabic digits), the title logo and the title
+movie (the movie needs [ffmpeg](https://ffmpeg.org): one on PATH, or else the installer fetches the `imageio-ffmpeg`
+package into the port's own Python, like numpy). Still English:
+pictures with text (NOW LOADING, YOU DIED, area titles) and the button help line's alignment. The HUD's L / R hand
+labels read يس / يم.
+Tested on Linux through Proton, except the title movie, which Proton does not play; not tested on Windows yet.
 
 ## Updating
 
@@ -160,7 +198,7 @@ then press Play.
 ## Play
 
 Start **`DemonsSoulsLauncher.exe`** and press **PLAY**. It holds every option (frame rate, resolution, mods,
-fullscreen, movies, god mode, recording, keys by letter, CPU pinning, GPU power smoothing) and saves them in `launcher.ini`.
+fullscreen, movies, god mode, Easy mode, OmniRoll, mana regen, recording, keys by letter, CPU pinning, GPU power smoothing) and saves them in `launcher.ini`.
 *Extra settings* takes any `NAME=value` switch from this page or from an issue. `--play` starts the game
 straight away, for a shortcut. Without the launcher, set the switches before running `PLAY.bat`.
 
@@ -172,6 +210,9 @@ straight away, for a shortcut. Without the launcher, set the switches before run
 | *Game* | `DES_GAME=game_remaster` / `game_mod`, `DES_BOSS_RUSH=1` | the PC Remaster mod, your imported models (see below), or [boss rush mode](#boss-rush-mode) |
 | *Dump textures* | `LD_TEX_DUMP=1` | saves every texture drawn, for texture packs |
 | *Skip the intro* | `DES_SKIP_INTRO=1` | starts at PRESS START; story movies still play |
+| *QoL Fixes: Easy mode at start* | `DES_EASY=1` | attacks that hit you take half as much HP (F7 toggles it in the game on Windows). `DES_EASY_DAMAGE=1-99` sets the percent (default 50). Falls, lava and poison may still do full damage. With god mode also on, god mode wins |
+| *QoL Fixes: Mana regen* | `DES_MANA_REGEN=1` | MP comes back over time: 3 a second of game time, the same at any frame rate (`DES_MANA_REGEN_RATE=1-600` MP a minute for another rate; default 180). Only while alive; god mode keeps MP full anyway |
+| *QoL Fixes: Locked-on rolls follow the stick* | `DES_OMNIROLL=1` | locked on, you roll where the stick points instead of in 4 directions: the OmniRoll mod, built in (see [Mods](#mods-optional)) |
 | *Keep my build after updates* | `DES_NO_REBUILD=1` | plays your current build instead of rebuilding |
 | *Smooth GPU power* | `LD_GPU_WARM=2` (1-4) | only if your PC switches itself off or restarts while the port runs (but not in other games): keeps the GPU's power draw steady between frames so a power supply does not trip. No change to the picture or frame rate; the card draws more power. If it still happens, `LD_GPU_WARM=3` in Extra settings |
 
@@ -197,13 +238,17 @@ Keyboard + mouse work alongside a controller; whichever you touch last takes ove
 | Enter / Backspace | Start / Select |
 | Esc or F1 | release the mouse (close the game with the X or Alt+F4) |
 | Alt+Enter / F11 | borderless fullscreen |
+| F7 | Easy mode (attacks that hit you take half the HP; Windows) |
 | F9 | god mode (no death, HP/MP/stamina stay full) |
 
+- **The cursor** hides over the game after 2 s without moving during play (not in menus); moving the mouse shows it
+  again. `DES_CURSOR_IDLE_MS=<ms>` changes the delay, `0` keeps it visible.
 - **Menus:** the mouse is a pointer. Hover selects, left click confirms, right click goes back, the wheel
   scrolls, and side buttons or PageUp / PageDown are L1 / R1. `DES_POINT=0` turns pointing off;
   `PAD_MENU_MOUSE=0` turns the mouse off in menus.
 - **Button icons** show keys or PS3 buttons depending on what you used last (`LD_TEX_KBM=0` = always PS3,
-  `1` = always keyboard).
+  `1` = always keyboard). On Windows a controller gets Xbox buttons (A B X Y, LB RB LT RT), unless a
+  PlayStation controller is connected; `LD_TEX_PAD=ps3` keeps the PS3 buttons, `LD_TEX_PAD=xbox` always uses Xbox.
 - **Mouse look** follows the game's invert options. `PAD_MOUSE_LOOK_SENS=0.0012` sets the sensitivity;
   `PAD_MOUSE_LOOK=0` restores the old stick-style mouse.
 - **Keys go by position**, so AZERTY uses ZQSD. `PAD_KEYS_BY_LETTER=1` = by letter.
@@ -256,6 +301,13 @@ below. It makes `game_remaster/` from hard links, so it uses no extra space and 
 .venv\Scripts\python tools\install_remaster.py "path\to\the mod.zip" --apply
 ```
 
+**OmniRoll** ("Omnidirectional Roll" by hamzafallahi, Nexus Mods, Demon's Souls mod 192) is built into the port, for
+both discs: tick *Locked-on rolls follow the stick* under *QoL Fixes* in the launcher (or `DES_OMNIROLL=1`). Locked on, you roll exactly where
+the stick points instead of in one of 4 directions (the back half of the stick plays the back roll, aimed along the
+stick); unlocked diagonal rolls no longer go to the mirrored diagonal. The backstep, rolls out of a sprint,
+stamina, i-frames and roll speed are the game's own. Nothing to download: the mod is an RPCS3 code patch, which a
+recompiled game cannot load, so its code is rebuilt in the port (`DES_OMNIROLL_LOG=1` prints each roll it changes).
+
 **Texture packs:**
 1. Tick *Dump textures* and play; textures land in `textures\dump\` as `<KEY>_<w>x<h>_<format>.png`.
 2. Put an edited or larger file whose name starts with the same KEY in `textures\replace\`. `.dds` (DXT, BC7,
@@ -285,6 +337,7 @@ setup/                       setup pipeline, toolchain finder, Linux cross toolc
 project/                     CMake project
 patches/                     ps3recomp-local.patch (runtime, on ps3recomp @ 4e8f3ca) and lifted-code.patch (game code)
 tools/                       disc extraction, SPU lifting, perf report, mod installer, model tool
+translations/arabic/         Arabic translation: our text, fonts (OFL) and the installer that builds it from your game
 docs/NOTES.md                development log: every fix, why, and how it was measured
 linux/, mac/                 Linux / Steam Deck kit and macOS build (docs/LINUX.md, docs/MACOS.md)
 android/                     Android (arm64) build: APK project, entry point, build scripts (docs/ANDROID.md)
@@ -302,7 +355,8 @@ Everything SETUP produces (`game/`, `port/`, `deps/`, `.venv/`, saves, logs) is 
     firmware first if it asks.
   - In Windows Sandbox or a VM, RPCS3 can crash. Decrypt on another PC, copy `EBOOT.elf` into that folder,
     and rerun SETUP.
-- **"EBOOT.BIN is not the tested one":** only the USA disc (BLUS-30443) is supported.
+- **"EBOOT.BIN is not the tested one":** only the USA (BLUS-30443) and European (BLES-00932) discs, version
+  1.00 as on the disc, are supported.
 - **Build tools not found:** rerun SETUP or BUILD and allow the portable compiler download. Or install VS 2022
   Build Tools with C++ and LLVM (`winget install LLVM.LLVM`), or set `LLVM_DIR`.
 - **Setup seems stuck:** one file can take a minute; see `logs\build_last.txt`. If nothing moves for many
@@ -326,6 +380,8 @@ Everything SETUP produces (`game/`, `port/`, `deps/`, `.venv/`, saves, logs) is 
   it is the reference for PS3 behaviour.
 - erikomis: the macOS build and launcher.
 - The *PC Remaster* mod is by fromsoftserve.
+- *Omnidirectional Roll* is by hamzafallahi ([DeS-OmniRoll](https://github.com/hamzafallahi/DeS-OmniRoll), MIT,
+  [notice](docs/third_party/DeS-OmniRoll-LICENSE.txt)); the port carries its code rebuilt in C.
 
 This repo's code and patches are MIT-licensed ([LICENSE](LICENSE)). Demon's Souls is © Sony Interactive
 Entertainment / FromSoftware. This project is not affiliated with or endorsed by them and contains none of
