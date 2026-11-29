@@ -8,9 +8,12 @@
  * One addition for co-op: COOP_GET (0x40). The guest's port (ds_coop.cpp) asks for the host's session key and its
  * map block / position; the host's port hands them over in memory (ds_coop_server_set_key / _set_pos). That
  * replaces the mailbox files of the dev runs, so the two players need no shared folder.
- *   COOP_GET  req u32
+ *   COOP_GET  req u32 [| online name [16] | character name blob]   (the guest's own names, when known)
  *   COOP_INFO req u32 | key version u32 | key len u16 | key | have pos u8 | block s32 | x f32 | y f32 | z f32 |
- *             pos age ms u32 | host name blob                               (all big-endian; floats as IEEE bits)
+ *             pos age ms u32 | host name blob | n u8 | n x (online name [16] | character name blob)
+ *                                                                          (all big-endian; floats as IEEE bits)
+ * Character names (UTF-16BE, as the game keeps them) let each player see the other's character name over their
+ * character instead of the online name: ds_coop.cpp writes them into the game's remote player data.
  * The key version starts at a random number in each run of the host's game, so a guest can tell a restarted
  * host's new session from the one it already joined; 0 means "no key yet". The host name is the online name the
  * host's own game said HELLO with (from 127.0.0.1), empty until it has: a guest with the same name renames itself
@@ -237,6 +240,7 @@ struct HostShared {
     float xyz[3] = {0, 0, 0};
     double pos_t = 0;
     std::string host_name;   /* the HELLO name of the host's own game (from 127.0.0.1) */
+    std::map<std::string, std::string> chr_names;   /* online name -> character name (UTF-16BE bytes) */
 };
 /* built on first use (safe whatever the start-up order) and never destroyed (the threads outlive exit's destructors) */
 HostShared& hs() { static HostShared& h = *new HostShared; return h; }   /* built on first use: safe whatever the start-up order */
@@ -601,12 +605,27 @@ private:
             std::string b;
             {
                 std::lock_guard<std::mutex> lk(hs().mu);
+                if (body.size() >= 18) {   /* the guest's names */
+                    std::string id = body.substr(0, 16);
+                    if (id.find('\0') != std::string::npos) id.erase(id.find('\0'));
+                    size_t o = 16;
+                    const std::string chr = gblob(body, o);
+                    if (!id.empty() && chr.size() <= 64) hs().chr_names[id] = chr;
+                }
                 p32(b, hs().key.empty() ? 0 : hs().key_ver); pblob(b, hs().key);
                 p8(b, hs().have_pos ? 1 : 0); p32(b, (uint32_t)hs().blk);
                 for (float f : hs().xyz) p32(b, fbits(f));
                 const double age = hs().have_pos ? (now_s() - hs().pos_t) * 1000.0 : 0;
                 p32(b, (uint32_t)(age > 4e9 ? 4e9 : age));
                 pblob(b, hs().host_name);
+                /* the host's own first, then up to 15 others (the table is never pruned: a long session with
+                 * many guests must still carry the host's) */
+                std::vector<const std::pair<const std::string, std::string>*> out;
+                auto own = hs().chr_names.find(hs().host_name);
+                if (own != hs().chr_names.end()) out.push_back(&*own);
+                for (auto& kv : hs().chr_names) if (out.size() < 16 && &kv != (own != hs().chr_names.end() ? &*own : nullptr)) out.push_back(&kv);
+                p8(b, (unsigned)out.size());
+                for (auto* kv : out) { pname16(b, kv->first); pblob(b, kv->second); }
             }
             c->reply(COOP_INFO, req, b);
             break;
@@ -694,6 +713,8 @@ struct ClientShared {
     uint32_t age_ms = 0;
     double t = -1;           /* when the last answer came (now_s), -1 = never */
     std::string host_name;
+    std::map<std::string, std::string> chr_names;   /* from the host's game */
+    std::string my_id, my_chr;                      /* sent with every COOP_GET */
 };
 ClientShared& cs() { static ClientShared& c = *new ClientShared; return c; }
 
@@ -734,8 +755,13 @@ void client_loop(std::string host, std::string port)
         if (was_up != 1) logf("connected to the host's game at %s:%s", host.c_str(), port.c_str());
         was_up = 1;
         for (;;) {
-            std::string f;
-            p8(f, COOP_GET); p16(f, 4); p32(f, req++);
+            std::string f, body;
+            p32(body, req++);
+            {
+                std::lock_guard<std::mutex> lk(cs().mu);
+                if (!cs().my_id.empty()) { pname16(body, cs().my_id); pblob(body, cs().my_chr); }
+            }
+            p8(f, COOP_GET); p16(f, (unsigned)body.size()); f += body;
             if (::send(s, f.data(), (int)f.size(), SEND_FLAGS) != (int)f.size()) break;
             char h[3];
             bool ok = false;
@@ -755,8 +781,20 @@ void client_loop(std::string host, std::string port)
                     const uint32_t age = g32(p, o + 17);
                     size_t o2 = o + 21;
                     const std::string hn = o2 < p.size() ? gblob(p, o2) : std::string();
+                    std::map<std::string, std::string> names;
+                    if (o2 < p.size()) {
+                        const unsigned n = g8(p, o2++);
+                        for (unsigned i = 0; i < n; i++) {
+                            std::string id = p.substr(o2, 16);
+                            if (id.size() < 16) throw Bad{E_BAD_REQUEST};
+                            if (id.find('\0') != std::string::npos) id.erase(id.find('\0'));
+                            o2 += 16;
+                            names[id] = gblob(p, o2);
+                        }
+                    }
                     std::lock_guard<std::mutex> lk(cs().mu);
                     cs().host_name = hn;
+                    cs().chr_names = names;
                     cs().ver = ver; cs().key = key; cs().have_pos = have; cs().blk = blk;
                     memcpy(cs().xyz, xyz, sizeof xyz); cs().age_ms = age; cs().t = now_s();
                     ok = true;
@@ -790,6 +828,35 @@ extern "C" int ds_coop_client_start(const char* server)
     started = 1;
     std::thread(client_loop, h, port).detach();
     return 1;
+}
+
+/* Character names (UTF-16BE bytes) by online name. The host's own goes straight into the server's table; a guest's
+ * goes out with its next COOP_GET. */
+extern "C" void ds_coop_set_my_names(const char* online_id, const unsigned char* chr, unsigned n)
+{
+    const std::string id(online_id ? online_id : ""), c((const char*)chr, n);
+    if (g_server) { std::lock_guard<std::mutex> lk(hs().mu); hs().chr_names[id] = c; }
+    std::lock_guard<std::mutex> lk(cs().mu);
+    cs().my_id = id; cs().my_chr = c;
+}
+
+/* The character name of the player with this online name (the server's table on the host, the last COOP_INFO on
+ * a guest). Returns its length in bytes, 0 when unknown. */
+extern "C" unsigned ds_coop_chr_name(const char* online_id, unsigned char* out, unsigned cap)
+{
+    std::string c;
+    if (g_server) {
+        std::lock_guard<std::mutex> lk(hs().mu);
+        auto it = hs().chr_names.find(online_id);
+        if (it != hs().chr_names.end()) c = it->second;
+    } else {
+        std::lock_guard<std::mutex> lk(cs().mu);
+        auto it = cs().chr_names.find(online_id);
+        if (it != cs().chr_names.end()) c = it->second;
+    }
+    if (c.empty() || c.size() > cap) return 0;
+    memcpy(out, c.data(), c.size());
+    return (unsigned)c.size();
 }
 
 /* Guest, at start-up: wait up to `ms` for the host's game to answer once; copies the host's online name ("" when

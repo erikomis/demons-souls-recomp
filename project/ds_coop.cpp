@@ -452,3 +452,62 @@ extern "C" void coop_logged_in_from(unsigned lr)
     if (n < 64) seen[n++] = lr;
     fprintf(stderr, "[coop] IsLoggedIn asked from 0x%08X\n", lr);
 }
+
+/* Character names over the other players. The game labels a remote player with its NP online name: the session
+ * update (func_005277C0, every tick) copies it into that player's PlayerGameData +0x90, which the name plate, the
+ * "<name> has left." texts (func_0090EB88 + 0x90) and the game's own joined/left bookkeeping (wide strcmp,
+ * func_00571358 / func_00571748) all read. So the swap happens right there (ppu_recomp_036.cpp, after the copy):
+ * every write of +0x90 becomes the character name and every reader sees the same one. The step hook passes this
+ * player's own name (PlayerGameData +0x90, "RooRoo" in the test save); it goes to the other player keyed by our
+ * online name -- the host's straight into its server's table, a guest's with each COOP_GET. The NpId, Matching2 and
+ * the server's member names are never touched. Strings are UTF-16 code units, 16 at most. */
+extern "C" const char* np_psnr_online_id(void);
+extern "C" void ds_coop_set_my_names(const char* online_id, const unsigned char* chr, unsigned n);
+extern "C" unsigned ds_coop_chr_name(const char* online_id, unsigned char* out, unsigned cap);
+
+namespace {
+int wlen(const unsigned short* w) { int n = 0; while (n < 16 && w[n]) n++; return n; }
+std::string wprint(const unsigned short* w)   /* for the log: ASCII as is, the rest as ? */
+{
+    std::string s;
+    for (int i = 0, n = wlen(w); i < n; i++) s += w[i] >= 0x20 && w[i] < 0x7F ? (char)w[i] : '?';
+    return s;
+}
+}  // namespace
+
+extern "C" void coop_my_name(const unsigned short* own)
+{
+    init();
+    if (!g_mode) return;
+    const int n = wlen(own);
+    for (int i = 0; i < n; i++) if (own[i] < 0x20) return;       /* not a name (yet) */
+    const char* id = np_psnr_online_id();
+    static unsigned short published[17];
+    if (!n || !id || !*id || !memcmp(published, own, sizeof published)) return;
+    unsigned char be[32];
+    for (int i = 0; i < n; i++) { be[2 * i] = (unsigned char)(own[i] >> 8); be[2 * i + 1] = (unsigned char)own[i]; }
+    ds_coop_set_my_names(id, be, (unsigned)(2 * n));
+    memset(published, 0, sizeof published);
+    memcpy(published, own, 2 * n);
+    fprintf(stderr, "[coop] my character \"%s\" (online name \"%s\") goes to the other player\n", wprint(own).c_str(), id);
+}
+
+/* in: the online name the game just wrote for a remote player; out: that player's character name. 1 = use out. */
+extern "C" int coop_name_map(const unsigned short* in, unsigned short* out)
+{
+    if (g_mode <= 0) return 0;
+    const int n = wlen(in);
+    if (!n) return 0;
+    char key[17];
+    for (int i = 0; i < n; i++) { if (in[i] >= 0x80) return 0; key[i] = (char)in[i]; }   /* online names are ASCII */
+    key[n] = 0;
+    unsigned char be[34];
+    const unsigned m = ds_coop_chr_name(key, be, 32);
+    if (!m) return 0;
+    memset(out, 0, 17 * sizeof *out);
+    for (unsigned i = 0; i < m / 2; i++) out[i] = (unsigned short)(be[2 * i] << 8 | be[2 * i + 1]);
+    static std::string said;
+    const std::string line = std::string(key) + " -> " + wprint(out);
+    if (line != said) { fprintf(stderr, "[coop] shown as its character: %s\n", line.c_str()); said = line; }
+    return 1;
+}

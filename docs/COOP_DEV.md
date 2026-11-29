@@ -306,6 +306,20 @@ above (game_coop from make_coop.py, saves in `coop/gamedata` copied from `gameda
 - **Names.** Before main, the guest asks the host's name (COOP_INFO, up to 2 s) and adds `-2` to its own (cut to
   14 characters) when they match, or when the host's game is not up yet. Name rule as np_psnr.c: 3-16 letters,
   digits, `-`, `_`, starting with a letter; else the OS user name; else `PS3Player`.
+- **Character names.** The game labels a remote player with its NP online name: the session update (func_005277C0,
+  every tick, copy at loc_00527B04) writes it into that player's PlayerGameData +0x90, which the name plate, the
+  "<name> has left." texts (func_0090EB88 + 0x90) and the game's own joined/left bookkeeping (wide strcmp,
+  func_00571748 / func_00571358) all read. So the swap is made right after that copy (lifted-code.patch,
+  ppu_recomp_036.cpp: `coop_name_map`, co-op phantoms only, +0x8C 0 or 1): every write of +0x90 is the character
+  name, and every reader sees one name. (A first try overwrote +0x90 once per step from the step hook; the review
+  found the per-tick copy puts the online name back in between, so the bookkeeping could store one name and look
+  up the other.) The own name is PlayerGameData +0x90 of GameDataMan `[[[TOC-0x788C]-0x8000]]` +8 (UTF-16BE, 16
+  units; "RooRoo" in the test save); the step hook passes it to `coop_my_name`, which publishes it keyed by the
+  online name (the host's straight into its server's table, a guest's with each COOP_GET; COOP_INFO lists them,
+  the host's first). The NpId, Matching2 and the server's member names are untouched. Tested 2026-11-28 (online
+  names Host1 / Guest1, both copies the RooRoo save, the guest put down 25 s after arriving): both plates read
+  "RooRoo" before and after, the guest got up in the party, the join held. Not covered: a key under a name the
+  server renamed (three or more players with one name).
 - **Start-up never waits on the server.** In co-op ds_coop.cpp sets `PSNR_RECONNECT=1` (host and guest): the
   runtime's psnr client makes its first connection on a background thread and keeps retrying, so a guest started
   before the host boots normally and joins once the host's game is up.

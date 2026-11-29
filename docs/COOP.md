@@ -34,14 +34,13 @@ firewalld, for example) needs the ports below opened in it.
 
 The joining player needs nothing opened on their network.
 
-The other player sees your online name over your character. On Mac and Linux it is the launcher's **Name**
-setting. The Windows launcher has no Name setting: Windows uses your Windows user name, unless you put
-`DES_NAME=<name>` (one word: Extra settings are separated by spaces) in the launcher's Extra settings.
-
-A name is 3-16 letters, digits, `-` and `_`, starting with a letter (other characters are left out). If yours is
-not, your OS user name is used, and if that is not either, `PS3Player`. Two players with the same name would be one
-player to the game, so the joining player gets `-2` added (the name cut to 14 characters first) when the name is
-the same as the host's, and also when they start before the host's game is up (the host's name is not known yet).
+The other player sees your **character's name** (the one in your save) over your character and in messages such
+as "<name> has left.". Behind the scenes each game also has an *online name*, which the players never see but which
+has to differ between the two: on Mac and Linux it is the launcher's **Name** setting, on Windows your Windows user
+name (or `DES_NAME=<name>` in the launcher's Extra settings). It is 3-16 letters, digits, `-` and `_`, starting with
+a letter; otherwise the OS user name, otherwise `PS3Player`. When it is the same as the host's, or the joining player
+starts before the host's game is up, the joining player's online name gets `-2` added, so you can both keep the
+defaults. Two characters with the same name are fine.
 
 ## Linux (Proton build / AppImage, no launcher)
 
