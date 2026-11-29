@@ -58,10 +58,11 @@ keeps its own saves.
   with `PS3_GAME` in it. An encrypted image also needs its **disc key**: the `.dkey` file from the dump, or the
   "Disc Key" line on the disc's Redump page.
 - **An internet connection** the first time, and a plain folder path (no `[ ]` or `&`).
-- **What gets downloaded** (checksum-verified, no admin rights on Windows): Python and Git if missing, the PS3
-  keys for `EBOOT.BIN` (from [RPCS3](https://rpcs3.net)'s public source), ps3recomp, and on Windows a portable
-  LLVM with Microsoft's SDK via [xwin](https://github.com/Jake-Shadle/xwin). An installed Python 3.10+, Git, or
-  Visual Studio 2022 + LLVM 17+ is used instead.
+- **What gets downloaded:** everywhere, ps3recomp and the PS3 keys for `EBOOT.BIN` (from
+  [RPCS3](https://rpcs3.net)'s public source). On Windows also portable Python, Git and LLVM with Microsoft's SDK
+  via [xwin](https://github.com/Jake-Shadle/xwin), checksum-verified and with no admin rights (an installed
+  Python 3.10+, Git, or Visual Studio 2022 + LLVM 17+ is used instead). On Linux the build tools come from your
+  package manager; on a Mac from Homebrew.
 
 Each release has one download per system: `-Windows.zip`, `-Linux.zip` (plus the setup AppImage) and
 `-macOS.zip`.
