@@ -70,8 +70,10 @@ setting is ignored.
   forward **TCP and UDP port 36100** and **UDP port 3658** to the host's PC (UPnP, or NAT-PMP), and removes them
   when the game exits. The launcher shows the router's internet address after **Internet:**; that is the one the
   joining player types.
-- **When the router cannot do that** (UPnP turned off in its settings, or the launcher says your provider shares
-  one address among its customers, *CGNAT*, common with mobile / 5G home internet), one of these:
+- **The joining player needs nothing at all**, even on a phone hotspot or mobile internet: the two games' traffic
+  goes through the host's game (a relay), which reaches them on the same path as their connection to it.
+- **When the host's router cannot open the ports** (UPnP turned off in its settings, or the launcher says the host's
+  provider shares one address among its customers, *CGNAT*, common with mobile / 5G home internet), one of these:
   - **Port forwarding** by hand on the host's router: the same three ports to the host's PC.
   - **A VPN such as [Tailscale](https://tailscale.com)** (or ZeroTier): both players install it and sign in to the
     same network; the joining player uses the host's Tailscale address (`100.x.x.x`). Nothing has to be changed on

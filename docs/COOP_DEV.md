@@ -331,6 +331,20 @@ above (game_coop from make_coop.py, saves in `coop/gamedata` copied from `gameda
 - **Ports.** The host needs TCP + UDP 36100 (the server) and UDP 3658 (the game's P2P port) reachable; the guest
   only connects out. LAN works as it is; over the internet the host's game asks the router for them (next
   bullet), else a port forward by hand or a VPN such as Tailscale.
+- **The relay.** ds_coop_server.cpp forwards psnr relay datagrams ("PSNR" 03 | from | token | to | payload from a
+  P2P socket, out as "PSNR" 03 | from | payload to the other player's probed P2P endpoint), and in co-op both games
+  send every game datagram through it from the first one (`PSNR_FORCE_RELAY=1`, set by ds_coop.cpp at start;
+  np_psnr.c marks a peer relay-only when Matching2 names it). The server is the host's game, so it costs one
+  loopback hop. Why from the first datagram: from a phone hotspot (carrier NAT; the host's router also rewrote the
+  guest's address to its own 192.168.1.1) the guest joined the room, but its first packets came directly from the
+  router's port 59018 and the rest through the relay as its member address :3658 -- two peers to the host's game,
+  and the summon never finished ("being summoned", then nothing). With the relay from the start: a join from that
+  hotspot held (2026-11-29, ~1,500 / 500 datagrams in the first 30 s, until the player quit); two copies on one PC
+  ~14,000 datagrams, 0 dropped. The server logs relayed counts and drops every 30 s; np_psnr logs what it passes on.
+- **A host's key copy leaked** (fixed 2026-11-29): the host branch of des_coop_step copies the session key
+  (func_00E00D10, into the game's 1 MB network heap at 0x18A00000) once a second to export it and never freed it, so
+  after ~30 minutes the heap ran out ("[Dantelion2 Panic] ... OUT OF MEMORY"), the game created and left a room every
+  second and then stalled. It now calls func_00DFE768 on it, as the guest branch does.
 - **Router ports by themselves: project/ds_upnp.cpp** (ds_upnp.h). `ds_upnp_open` finds the router by UPnP IGD
   (SSDP M-SEARCH, the description at LOCATION, its WANIPConnection / WANPPPConnection control URL) and sends the
   SOAP actions `GetExternalIPAddress`, `GetSpecificPortMappingEntry` (a port already forwarded to another device is
