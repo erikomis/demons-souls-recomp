@@ -26,6 +26,8 @@
 #include <net/if.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+// The router's public address for Host. A C header: ds_upnp.cpp is compiled and linked in by build.sh.
+#include "../../project/ds_upnp.h"
 
 static NSString* g_root;      // the port's folder (the one holding mac/play.sh)
 static NSString* g_ini_path;
@@ -564,6 +566,8 @@ static NSString* make_report(NSString** why) {
 }
 @end
 
+enum { WAN_NOT_ASKED = 0, WAN_ASKING = 1, WAN_DONE = 2 };
+
 enum { K_SLOT = 1000 };   // a Controls slot button's tag: K_SLOT + action * 2 + 0/1
 
 @interface App : NSObject <NSApplicationDelegate, NSWindowDelegate, NSTextFieldDelegate>
@@ -579,6 +583,10 @@ enum { K_SLOT = 1000 };   // a Controls slot button's tag: K_SLOT + action * 2 +
 @property int listen;          // slot waiting for a key, -1 = none
 @property id keyMonitor;
 @property BOOL keysChanged;
+@property int wanState;        // the router's public address: WAN_NOT_ASKED / WAN_ASKING / WAN_DONE
+@property NSString* wanIP;     // nil = no router said
+@property int wanKind;         // ds_upnp_classify of wanIP
+@property NSInteger coopShown; // what the Co-op row showed last, so Host asks the router once per pick
 @end
 
 @implementation App
@@ -840,19 +848,70 @@ enum { K_SLOT = 1000 };   // a Controls slot button's tag: K_SLOT + action * 2 +
     _coopJoin.hidden = c != COOP_JOIN;
     _coopJoin.enabled = !rush;
     _coopInfo.hidden = rush || c != COOP_HOST;
+    // Asked again on each pick of Host (the Mac may have changed networks since), never twice at once.
+    if (c == COOP_HOST && !rush && _coopShown != COOP_HOST && _wanState != WAN_ASKING) [self askWan];
+    _coopShown = rush ? COOP_OFF : c;
+    NSString* hostHint = @"The game opens its ports on your router by itself (UPnP).";
     if (c == COOP_HOST) {
         NSArray<NSString*>* ips = local_ipv4();
-        _coopInfo.stringValue = ips.count ? [@"This Mac: " stringByAppendingString:[ips componentsJoinedByString:@", "]]
-                                          : @"This Mac is not on a network";
-        // the whole list here too, for when the line is cut off
-        _coopInfo.toolTip = [NSString stringWithFormat:@"%@\n\nTell the other player one of these: your home network's (often 192.168.x.x or "
-                             @"10.x.x.x) when you are on the same network, your Tailscale address (100.x.x.x), or over the internet your "
-                             @"router's public address.", ips.count ? [ips componentsJoinedByString:@", "] : @"No address"];
+        NSString* lan = ips.count ? [@"This Mac: " stringByAppendingString:[ips componentsJoinedByString:@", "]]
+                                  : @"This Mac is not on a network";
+        // A private or shared address from the router means another NAT sits in front of it: opening ports on this
+        // router cannot let a friend in, so say that instead of showing an address that will not work.
+        NSString* wan, *wanTip;
+        if (_wanState != WAN_DONE) {
+            wan = @"Internet: asking the router...";
+            wanTip = @"Asking your router for its public address.";
+        } else if (!_wanIP) {
+            wan = @"Internet: the router did not say";
+            wanTip = @"No router answered (UPnP or NAT-PMP is off, or not there). Over the internet, forward TCP+UDP 36100 "
+                     @"and UDP 3658 on your router to this Mac and tell the other player your public address, or use Tailscale.";
+            hostHint = @"No router answered: over the internet, forward TCP+UDP 36100 and UDP 3658 to this Mac, or use Tailscale.";
+        } else if (_wanKind == DS_UPNP_ADDR_SHARED) {
+            wan = @"Internet: shared by your provider (CGNAT)";
+            wanTip = [NSString stringWithFormat:@"Your router's outside address is %@, an address your internet provider shares "
+                      @"between customers (carrier-grade NAT). Nobody outside can reach this Mac through it, even with the ports "
+                      @"open: use Tailscale, or ask your provider for a public IPv4 address.", _wanIP];
+            hostHint = @"Your provider shares its address (CGNAT): friends outside cannot reach you. Use Tailscale.";
+        } else if (_wanKind != DS_UPNP_ADDR_PUBLIC) {
+            wan = @"Internet: behind another router";
+            wanTip = [NSString stringWithFormat:@"Your router's outside address is %@, a private one: it is behind another "
+                      @"router (double NAT), and ports opened on this one do not reach the internet. Use Tailscale, or set the "
+                      @"first router to bridge mode.", _wanIP];
+            hostHint = @"Your router is behind another router: friends outside cannot reach you. Use Tailscale.";
+        } else {
+            wan = [@"Internet: " stringByAppendingString:_wanIP];
+            wanTip = [NSString stringWithFormat:@"Internet: %@ is your router's public address: over the internet the other "
+                      @"player types this. While you host, the game asks the router to forward TCP+UDP 36100 and UDP 3658 to "
+                      @"this Mac and closes them when it quits.", _wanIP];
+        }
+        // the internet one first: the line is cut off at the end, and the whole of both is in the tooltip
+        _coopInfo.stringValue = [NSString stringWithFormat:@"%@  \u00b7  %@", wan, lan];
+        _coopInfo.toolTip = [NSString stringWithFormat:@"%@\n\nThis Mac: %@. On the same network tell the other player your "
+                             @"home network's address (often 192.168.x.x or 10.x.x.x), or from anywhere your Tailscale address "
+                             @"(100.x.x.x).", wanTip, ips.count ? [ips componentsJoinedByString:@", "] : @"no address"];
     }
     _coopHint.stringValue = rush ? @"Not with Boss rush: pick another game to play co-op."
-                          : c == COOP_HOST ? @"Over the internet: forward TCP+UDP 36100 and UDP 3658, or use Tailscale"
+                          : c == COOP_HOST ? hostHint
                           : c == COOP_JOIN ? @"Nothing to open on your side: only the host needs the ports."
                           : @"Play together: one of you hosts, the other joins with the host's address.";
+}
+
+// The router's public address, off the main thread: finding the router and its answer can take a few seconds.
+- (void)askWan {
+    _wanState = WAN_ASKING;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        char buf[64] = "";
+        BOOL found = ds_upnp_external_ip(buf, sizeof buf, 0) == 1;
+        NSString* ip = found && buf[0] ? @(buf) : nil;
+        int kind = ip ? ds_upnp_classify(buf) : DS_UPNP_ADDR_INVALID;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.wanIP = ip;
+            self.wanKind = kind;
+            self.wanState = WAN_DONE;
+            [self updateCoop];
+        });
+    });
 }
 
 - (void)updateStatus {

@@ -209,6 +209,7 @@ add_executable(${PROJECT_NAME}
     ds_boss_rush.cpp   # boss rush mode: timer, splits, starting souls (DES_BOSS_RUSH)
     ds_coop.cpp   # co-op step 1: summon between two copies through a key file (DES_COOP)
     ds_coop_server.cpp   # co-op Host / Join: the host's built-in server, the guest's line to it
+    ds_upnp.cpp   # co-op Host / Join: ask the host's router to forward the co-op ports (UPnP IGD / NAT-PMP)
     ${PS3RECOMP_SCAFFOLD}
     ${HLE_NID_TABLE}
     ${RECOMP_SOURCES}

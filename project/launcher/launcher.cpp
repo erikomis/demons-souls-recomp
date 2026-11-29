@@ -26,6 +26,7 @@ namespace Gdiplus { using std::min; using std::max; }   // gdiplus.h wants the m
 #include <map>
 #include <string>
 #include <vector>
+#include "../ds_upnp.h"   // the router's public address for Co-op: Host (the game itself opens the ports)
 
 using std::wstring;
 
@@ -453,10 +454,10 @@ enum {
     ID_PLAY = IDOK, ID_FPS = 100, ID_CUSTOM, ID_FPS_HINT, ID_RES, ID_SHADOW, ID_GAME0, ID_GAME1, ID_GAME2, ID_GAME3,
     ID_FULLSCREEN, ID_MOVIES, ID_GOD, ID_RECORD, ID_DUMP, ID_LETTER, ID_PIN, ID_NOREBUILD, ID_SKIPINTRO, ID_VRR, ID_EXTRA,
     ID_UPDATE, ID_REPORT, ID_CONTROLS, ID_FOLDERS, ID_STATUS, ID_BRSOULS, ID_GPUWARM, ID_COOP, ID_COOP_JOIN,
-    ID_COOP_ADDR, ID_COOP_HINT,
+    ID_COOP_ADDR, ID_COOP_HINT, ID_COOP_NETLBL, ID_COOP_NET, ID_COOP_NETNOTE,
     ID_F_SAVES = 200, ID_F_LOGS, ID_F_PERF, ID_F_REPLACE, ID_F_DUMP, ID_F_CAPTURES, ID_F_MODELS, ID_F_ROOT,
 };
-static const UINT WM_GAME_DONE = WM_APP + 1, WM_UPDATE_CHECKED = WM_APP + 2;
+static const UINT WM_GAME_DONE = WM_APP + 1, WM_UPDATE_CHECKED = WM_APP + 2, WM_NET_FOUND = WM_APP + 3;
 
 static HWND g_wnd, g_tip;
 static HFONT g_font, g_font_big, g_font_title;
@@ -585,6 +586,60 @@ static wstring local_addresses() {
     return out;
 }
 
+// The router's public address, for a friend over the internet. Asking the router takes up to a few seconds, so
+// a thread asks and posts the answer back (WM_NET_FOUND); one question at a time, and the last answer stays on
+// show while a new one is asked.
+struct NetFound { bool ok; char ip[64]; };
+static bool g_net_asking, g_net_known;
+static NetFound g_net;
+
+static DWORD WINAPI net_thread(void*) {
+    NetFound* r = new NetFound{};
+    r->ok = ds_upnp_external_ip(r->ip, sizeof r->ip, 0) == 1;
+    if (!PostMessageW(g_wnd, WM_NET_FOUND, 0, (LPARAM)r)) delete r;   // the window closed meanwhile
+    return 0;
+}
+
+// The Internet line (in Host mode it takes the hint line's place): "Internet:", the address in a read-only box
+// to copy, and a note after it. Without a usable address the note takes the box's place and says why.
+static void show_net() {
+    const wchar_t* note = L"asking your router...";
+    wchar_t ip[64] = {};
+    bool show_ip = false;
+    if (g_net_known) {
+        if (!g_net.ok) note = L"router did not say (see tooltip)";
+        else {
+            int kind = ds_upnp_classify(g_net.ip);
+            if (kind == DS_UPNP_ADDR_PUBLIC) {
+                MultiByteToWideChar(CP_UTF8, 0, g_net.ip, -1, ip, 64);
+                show_ip = true;
+                note = L"the game opens its ports (UPnP)";
+            } else if (kind == DS_UPNP_ADDR_SHARED) note = L"your provider shares one address: use Tailscale";
+            // the router's own outside address is a private one: another router (or the provider) is in front of it
+            else if (kind == DS_UPNP_ADDR_PRIVATE) note = L"behind a second router: use Tailscale";
+            else note = L"router did not say (see tooltip)";
+        }
+    }
+    SetWindowTextW(item(ID_COOP_NET), ip);
+    ShowWindow(item(ID_COOP_NET), show_ip ? SW_SHOW : SW_HIDE);
+    // the note sits right after the address, or right after "Internet:" when there is none
+    const int X = 112 + 54, W = 428 - (112 - 16) - 54, ipw = show_ip ? 104 : 0;
+    RECT r;
+    GetWindowRect(item(ID_COOP_NETLBL), &r);
+    MapWindowPoints(nullptr, g_wnd, (POINT*)&r, 2);
+    SetWindowPos(item(ID_COOP_NETNOTE), nullptr, S(X + ipw), r.top, S(W - ipw), r.bottom - r.top,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowTextW(item(ID_COOP_NETNOTE), note);
+}
+
+static void ask_net() {
+    if (g_net_asking) return;
+    HANDLE t = CreateThread(nullptr, 0, net_thread, nullptr, 0, nullptr);
+    if (!t) return;
+    CloseHandle(t);
+    g_net_asking = true;
+}
+
 // The Co-op row: the Join box or this PC's addresses, and the line under it. Greyed out with Boss rush (the two
 // are separate copies of the game, PLAY.bat plays one or the other).
 static void update_coop() {
@@ -594,6 +649,11 @@ static void update_coop() {
     if (br) sel = COOP_OFF;
     ShowWindow(item(ID_COOP_JOIN), sel == COOP_JOIN ? SW_SHOW : SW_HIDE);
     ShowWindow(item(ID_COOP_ADDR), sel == COOP_HOST ? SW_SHOW : SW_HIDE);
+    // Host: the Internet line takes the hint's place (the window has no room for both)
+    ShowWindow(item(ID_COOP_HINT), sel == COOP_HOST ? SW_HIDE : SW_SHOW);
+    ShowWindow(item(ID_COOP_NETLBL), sel == COOP_HOST ? SW_SHOW : SW_HIDE);
+    ShowWindow(item(ID_COOP_NETNOTE), sel == COOP_HOST ? SW_SHOW : SW_HIDE);
+    if (sel != COOP_HOST) ShowWindow(item(ID_COOP_NET), SW_HIDE);
     // one short line (the window has no room for two); the details are in the tooltips
     const wchar_t* hint = L"Play with a friend: host your world or join theirs.";
     if (br) hint = L"Not with Boss rush: pick Normal to play co-op.";
@@ -601,7 +661,9 @@ static void update_coop() {
     else if (sel == COOP_HOST) {
         wstring a = local_addresses();   // asked again on each pick: a VPN or Wi-Fi may have come up since
         SetWindowTextW(item(ID_COOP_ADDR), a.empty() ? L"(no network found)" : a.c_str());
-        hint = L"Your friend joins with this (internet: see its tooltip).";
+        hint = L"The game opens its ports on your router by itself (UPnP).";   // hidden: the Internet line
+        show_net();
+        ask_net();   // asked again on each pick too: the router may have come up, or got a new address
     }
     SetWindowTextW(item(ID_COOP_HINT), hint);
 }
@@ -1375,9 +1437,18 @@ static void create_controls() {
     add(WC_EDITW, nullptr, WS_BORDER | ES_READONLY | ES_AUTOHSCROLL, ID_COOP_ADDR, X + 156, y + 1, W - (X - L) - 156, 22,
         L"This PC's address(es): your friend picks Join and types one. The first is the usual one on a home "
         L"network; a Tailscale / ZeroTier address works from anywhere. Click and Ctrl+C to copy. Over the "
-        L"internet without Tailscale: forward TCP+UDP 36100 and UDP 3658 on your router to this PC.");
+        L"internet: the Internet address below. The game opens its ports on your router by itself (UPnP).");
     y += 26;
     add(L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS, ID_COOP_HINT, X, y, W - (X - L), 18);   // one line
+    // Host only, in the hint's place (update_coop shows one or the other): the router's public address
+    static const wchar_t* net_tip =
+        L"Your router's public address: a friend over the internet picks Join and types this. While the game runs "
+        L"it opens TCP+UDP 36100 and UDP 3658 on your router by itself (UPnP or NAT-PMP) and closes them when it "
+        L"ends. If your router has UPnP off or did not answer: forward those ports to this PC by hand, or both of "
+        L"you use Tailscale, which also works when your provider shares one address between many homes.";
+    add(L"STATIC", L"Internet:", SS_LEFT | SS_NOTIFY, ID_COOP_NETLBL, X, y, 52, 18, net_tip);
+    add(WC_EDITW, nullptr, ES_READONLY | ES_AUTOHSCROLL, ID_COOP_NET, X + 54, y, 100, 18, net_tip);
+    add(L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS | SS_NOTIFY, ID_COOP_NETNOTE, X + 54, y, W - (X - L) - 54, 18, net_tip);
     y += 22;
 
     const int C2 = L + W / 2;
@@ -1512,12 +1583,26 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         delete c;
         return 0;
     }
+    case WM_NET_FOUND: {
+        NetFound* r = (NetFound*)lp;
+        g_net = *r;
+        delete r;
+        g_net_known = true;
+        g_net_asking = false;
+        if (IsWindowVisible(item(ID_COOP_NETLBL))) show_net();
+        return 0;
+    }
     case WM_CTLCOLORSTATIC: {
         HDC dc = (HDC)wp;
         int id = GetDlgCtrlID((HWND)lp);
-        if (id == ID_COOP_ADDR) break;   // a read-only edit: its own grey look (a transparent one smears when it scrolls)
+        if (id == ID_COOP_ADDR) break;
+        if (id == ID_COOP_NET) {   // borderless read-only edit: opaque on the window colour, so it does not smear
+            SetBkColor(dc, GetSysColor(COLOR_WINDOW));
+            SetTextColor(dc, GetSysColor(COLOR_WINDOWTEXT));
+            return (LRESULT)GetSysColorBrush(COLOR_WINDOW);
+        }   // a read-only edit: its own grey look (a transparent one smears when it scrolls)
         SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, GetSysColor(id == ID_FPS_HINT || id == ID_STATUS || id == ID_COOP_HINT ? COLOR_GRAYTEXT
+        SetTextColor(dc, GetSysColor(id == ID_FPS_HINT || id == ID_STATUS || id == ID_COOP_HINT || id == ID_COOP_NETNOTE ? COLOR_GRAYTEXT
                                                                                                   : COLOR_WINDOWTEXT));
         return (LRESULT)GetSysColorBrush(COLOR_WINDOW);
     }

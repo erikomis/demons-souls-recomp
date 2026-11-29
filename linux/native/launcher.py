@@ -27,6 +27,7 @@ import errno
 import glob
 import json
 import os
+import re
 import shlex
 import signal
 import socket
@@ -148,6 +149,147 @@ def local_ipv4():
         except OSError:
             pass
     return out
+
+
+def _xml_val(text, tag):
+    """The text of the first <tag> (any namespace prefix) in a router's description or SOAP reply. Those never nest
+    an element inside the few tags read here, so a search stands in for an XML parser, as in ds_upnp.cpp."""
+    m = re.search(r'<(?:\w+:)?%s(?:\s[^>]*)?>([^<]*)</(?:\w+:)?%s>' % (tag, tag), text)
+    return m.group(1).strip() if m else ''
+
+
+def _router_ip_upnp(timeout):
+    """The router's outside IPv4 by UPnP IGD, the same steps as project/ds_upnp.cpp: SSDP search, the description
+    the router names, its WANIPConnection / WANPPPConnection service, GetExternalIPAddress. Only reads."""
+    import urllib.parse
+    import urllib.request
+    # the router is on the LAN: never through an http_proxy from the environment
+    _NO_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    locs = []
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+    try:
+        s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)   # the router is one hop away
+        for _ in range(2):   # UDP: say it twice in case one search is lost
+            for st in ('urn:schemas-upnp-org:device:InternetGatewayDevice:1',
+                       'urn:schemas-upnp-org:device:InternetGatewayDevice:2',
+                       'urn:schemas-upnp-org:service:WANIPConnection:1',
+                       'urn:schemas-upnp-org:service:WANPPPConnection:1'):
+                s.sendto(('M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: "ssdp:discover"\r\n'
+                          'MX: 1\r\nST: %s\r\n\r\n' % st).encode(), ('239.255.255.250', 1900))
+            end = time.monotonic() + 0.7
+            while time.monotonic() < end:
+                s.settimeout(max(0.01, end - time.monotonic()))
+                try:
+                    data = s.recv(2048).decode('latin-1')
+                except socket.timeout:
+                    break
+                m = re.search(r'^LOCATION:\s*(\S+)', data, re.I | re.M)
+                if m and m.group(1) not in locs:
+                    locs.append(m.group(1))
+            if locs:
+                break
+    finally:
+        s.close()
+    for loc in locs:
+        if not loc.startswith('http://'):
+            continue
+        try:
+            with _NO_PROXY.open(loc, timeout=timeout) as r:
+                desc = r.read(256 * 1024).decode('utf-8', 'replace')
+        except (OSError, ValueError):
+            continue
+        base = _xml_val(desc, 'URLBase') or loc
+        services = []
+        for sv in re.findall(r'<service>(.*?)</service>', desc, re.S):
+            kind, ctl = _xml_val(sv, 'serviceType'), _xml_val(sv, 'controlURL')
+            rank = (0 if ':service:WANIPConnection:2' in kind else 1 if ':service:WANIPConnection:1' in kind else
+                    2 if ':service:WANPPPConnection:1' in kind else -1)
+            if rank >= 0 and ctl:
+                services.append((rank, kind, urllib.parse.urljoin(base, ctl)))
+        # A router with both an IP and a PPP service usually has one connected: the first that knows its address.
+        for _, kind, url in sorted(services):
+            body = ('<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
+                    's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body>'
+                    '<u:GetExternalIPAddress xmlns:u="%s"></u:GetExternalIPAddress></s:Body></s:Envelope>' % kind)
+            req = urllib.request.Request(url, data=body.encode(), headers={
+                'Content-Type': 'text/xml; charset="utf-8"', 'SOAPAction': '"%s#GetExternalIPAddress"' % kind})
+            try:
+                with _NO_PROXY.open(req, timeout=timeout) as r:
+                    ip = _xml_val(r.read(64 * 1024).decode('utf-8', 'replace'), 'NewExternalIPAddress')
+            except (OSError, ValueError):
+                continue
+            if addr_class(ip) != 'invalid':
+                return ip
+    return ''
+
+
+def _router_ip_natpmp(timeout):
+    """The router's outside IPv4 by NAT-PMP (RFC 6886: opcode 0 to UDP 5351 on the default gateway), for routers
+    without UPnP IGD, as ds_upnp.cpp falls back to. Only reads."""
+    gw = ''
+    try:
+        with open('/proc/net/route') as f:
+            for line in f.read().splitlines()[1:]:
+                p = line.split()
+                if len(p) > 3 and p[1] == '00000000' and int(p[3], 16) & 2:   # default route, via a gateway
+                    gw = socket.inet_ntoa(struct.pack('<I', int(p[2], 16)))
+                    break
+    except (OSError, ValueError, IndexError):
+        pass
+    if not gw:
+        return ''
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.settimeout(timeout)
+        s.sendto(b'\x00\x00', (gw, 5351))
+        data, src = s.recvfrom(64)
+        if src[0] == gw and len(data) >= 12 and data[:2] == b'\x00\x80' and data[2:4] == b'\x00\x00':
+            return socket.inet_ntoa(data[8:12])
+    except OSError:
+        pass
+    finally:
+        s.close()
+    return ''
+
+
+def addr_class(ip):
+    """'public', 'private' (10/8, 172.16/12, 192.168/16, 127/8, 169.254/16, 0/8: the router is behind another
+    one), 'shared' (100.64/10: the provider shares one address among customers, CGNAT) or 'invalid', as
+    ds_upnp_classify in project/ds_upnp.cpp."""
+    try:
+        v = struct.unpack('!I', socket.inet_aton(ip))[0] if ip and ip.count('.') == 3 else 0
+    except OSError:
+        v = 0
+    if v == 0:
+        return 'invalid'
+    if v >> 22 == (100 << 2 | 1):
+        return 'shared'
+    if (v >> 24 in (10, 127, 0) or v >> 20 == (172 << 4 | 1) or v >> 16 == (192 << 8 | 168) or
+            v >> 16 == (169 << 8 | 254)):
+        return 'private'
+    return 'public'
+
+
+def router_external_ip(timeout=3.0):
+    """The router's outside (public) IPv4, which a friend over the internet types into Join: UPnP IGD, else
+    NAT-PMP; '' when no router answers. Blocks for a few seconds at most: run it off Tk's thread."""
+    try:
+        return _router_ip_upnp(timeout) or _router_ip_natpmp(min(timeout, 1.0))
+    except OSError:
+        return ''
+
+
+def internet_text(ip):
+    """The Co-op row's internet part for router_external_ip()'s answer, with the same warnings the game prints
+    when it opens the ports (ds_upnp.cpp)."""
+    cls = addr_class(ip)
+    if cls == 'public':
+        return 'Internet: ' + ip
+    if cls == 'shared':
+        return 'Internet: none (your provider shares one address, CGNAT): use Tailscale'
+    if cls == 'private':
+        return 'Internet: none (your router is behind another router): forward the ports there too, or use Tailscale'
+    return 'Internet: the router did not say (UPnP may be off): forward the ports by hand, or use Tailscale'
 
 
 def play_env(c):
@@ -430,9 +572,37 @@ def main_window(steam=False):
     coop_join = ttk.Entry(cr, textvariable=v['coop_join'], width=28)    # the host's IPv4 address or name[:port]
     coop_info = ttk.Label(cr, text='')      # Host: this machine's addresses (selectable text would need an Entry)
     row += 1
+    coop_net = ttk.Label(opts, text='')     # Host: the router's outside address, for a friend over the internet
+    coop_net.grid(row=row, column=1, sticky='w')
+    row += 1
     coop_hint = ttk.Label(opts, text='', foreground='#555')
     coop_hint.grid(row=row, column=1, sticky='w')
     row += 1
+
+    # The router's answer takes a second or two (SSDP, then HTTP), so it is asked on a thread and shown when it
+    # comes; it is kept for a minute so flipping Host on and off does not ask the router every time.
+    net = {'text': '', 'at': -1e9, 'asking': False}
+
+    def show_internet(text):
+        net.update(text=text, at=time.monotonic(), asking=False)
+        coop_net.configure(text=text)
+
+    def ask_internet():
+        if net['asking']:
+            return
+        if time.monotonic() - net['at'] < 60:
+            coop_net.configure(text=net['text'])
+            return
+        net['asking'] = True
+        coop_net.configure(text='Internet: asking the router...')
+
+        def worker():
+            text = internet_text(router_external_ip())
+            try:
+                root.after(0, show_internet, text)
+            except RuntimeError:     # the window closed while the router was being asked
+                pass
+        threading.Thread(target=worker, daemon=True).start()
 
     def update_coop(*_):
         """The Co-op row: the address box for Join, this machine's addresses for Host, and a line under them.
@@ -450,10 +620,15 @@ def main_window(steam=False):
             ips = local_ipv4()
             coop_info.configure(text='This computer: ' + ', '.join(ips) if ips else 'This computer is not on a network')
             coop_info.pack(side='left', padx=(6, 0))
+            ask_internet()
+            coop_net.grid()
         else:
             coop_info.pack_forget()
+            coop_net.grid_remove()
         coop_hint.configure(text='Not with Boss rush: pick another game to play co-op.' if rush else
-                            'Over the internet: forward TCP+UDP 36100 and UDP 3658, or use Tailscale' if c == 'host' else
+                            ('Over the internet: forward TCP+UDP 36100 and UDP 3658, or use Tailscale'
+                             if os.environ.get('DES_COOP_UPNP', '').startswith('0') else
+                             'The game opens its ports on your router by itself (UPnP)') if c == 'host' else
                             'Nothing to open on your side: only the host needs the ports.' if c == 'join' else
                             'Play together: one of you hosts, the other joins with the host\'s address.')
     update_coop()

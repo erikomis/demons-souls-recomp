@@ -15,7 +15,8 @@ Co-op row in its launcher, or `linux/native/play.sh`), but it has not been teste
 ## Host
 
 1. In the launcher, set **Co-op** to **Host** and press Play.
-2. The launcher shows this PC's address. Tell it to the other player.
+2. The launcher shows this PC's addresses: on the same network give the other player the local one
+   (`192.168.x.x` and similar), over the internet the one after **Internet:**.
 3. Load your character and play. The other player appears beside you once both of you are in the same area.
 
 The first time you host, Windows and macOS may ask whether the game may accept incoming connections. Allow it, or
@@ -65,15 +66,20 @@ setting is ignored.
 ## Network
 
 - **Same home network (LAN):** works as it is. The host's address is its local one (`192.168.x.x` and similar).
-- **Over the internet**, one of these:
-  - **Port forwarding** on the host's router: forward **TCP and UDP port 36100** and **UDP port 3658** to the
-    host's PC. The joining player then uses the host's public address (what "what is my IP" sites show).
+- **Over the internet:** normally nothing to set up. While the host's game runs it asks the host's router to
+  forward **TCP and UDP port 36100** and **UDP port 3658** to the host's PC (UPnP, or NAT-PMP), and removes them
+  when the game exits. The launcher shows the router's internet address after **Internet:**; that is the one the
+  joining player types.
+- **When the router cannot do that** (UPnP turned off in its settings, or the launcher says your provider shares
+  one address among its customers, *CGNAT*, common with mobile / 5G home internet), one of these:
+  - **Port forwarding** by hand on the host's router: the same three ports to the host's PC.
   - **A VPN such as [Tailscale](https://tailscale.com)** (or ZeroTier): both players install it and sign in to the
     same network; the joining player uses the host's Tailscale address (`100.x.x.x`). Nothing has to be changed on
-    either router. This is the easier way.
+    either router, and it works behind CGNAT too.
 
 If the joining player never appears, the usual cause is that these ports do not reach the host: a firewall prompt
-that was declined, a firewall on the host, or a port forward that is missing or points at the wrong PC.
+that was declined, a firewall on the host, a router that did not open them, or a port forward that is missing or
+points at the wrong PC.
 
 ## Known limits
 

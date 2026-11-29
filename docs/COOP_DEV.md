@@ -329,7 +329,38 @@ above (game_coop from make_coop.py, saves in `coop/gamedata` copied from `gameda
   connected to, which for the guest is the host's real address. Two copies on one PC (both 127.0.0.1) are left
   as they are.
 - **Ports.** The host needs TCP + UDP 36100 (the server) and UDP 3658 (the game's P2P port) reachable; the guest
-  only connects out. LAN works as it is; over the internet a port forward or a VPN such as Tailscale.
+  only connects out. LAN works as it is; over the internet the host's game asks the router for them (next
+  bullet), else a port forward by hand or a VPN such as Tailscale.
+- **Router ports by themselves: project/ds_upnp.cpp** (ds_upnp.h). `ds_upnp_open` finds the router by UPnP IGD
+  (SSDP M-SEARCH, the description at LOCATION, its WANIPConnection / WANPPPConnection control URL) and sends the
+  SOAP actions `GetExternalIPAddress`, `GetSpecificPortMappingEntry` (a port already forwarded to another device is
+  reported, never taken over; one forwarded here by hand is used and left alone), `AddPortMapping` and
+  `DeletePortMapping`; without an IGD it falls back to NAT-PMP (RFC 6886, UDP 5351 on the default gateway). A
+  background thread renews each mapping at half its lease; `ds_upnp_close` (atexit) deletes only what it added,
+  after checking it still points here. The result line warns when the router's outside address is 100.64/10
+  (CGNAT) or private (double NAT): open ports do not help then. The host side of ds_coop.cpp
+  (`open_router_ports`) calls it on its own thread once the server listens: TCP 36100 (or `PSNR_SERVER`'s port),
+  UDP 36100 and UDP `PS3_NET_P2P_PORT` (3658), a 30-minute lease, asked again every 10 minutes (2 after a failure),
+  so a game killed outright leaves nothing open for long; `[coop] router ports ...` in the log says how it went.
+  `DES_COOP_UPNP=0` turns it off (ports forwarded by hand, or a VPN). A native test:
+
+  ```
+  clang++ -std=c++17 -DDS_UPNP_MAIN project/ds_upnp.cpp -lpthread -o /tmp/ds_upnp
+  /tmp/ds_upnp --info     # only reads: the IGD, public / CGNAT / private, existing forwardings, the co-op ports
+  /tmp/ds_upnp --open     # adds the three co-op mappings, removes them at Enter
+  /tmp/ds_upnp --close    # removes ours left behind by a run that died
+  ```
+
+  `--info` never prints the public address itself (its output may go into a bug report). The launchers show the
+  router's outside address for the friend to type (linux/native/launcher.py asks it in Python, the same SSDP +
+  description + `GetExternalIPAddress` steps, else NAT-PMP, on a thread). Tested (2026-11-28, one home router
+  with UPnP IGD WANIPConnection:1 and no NAT-PMP) read-only: `--info` and the native launcher's query find the IGD
+  and a public address in under a second, and list the forwardings. With the owner's OK, on the same router:
+  `--open` added TCP 36100, UDP 36100 and UDP 3658 to this machine ("DemonsSouls coop", lease 3600 s) and Enter
+  removed them, the router's two other forwardings untouched; a hosted game under Proton logged "Opened 3 ports on
+  the router (UPnP)" within a minute (Wine's sockets carry the SSDP search). Killed by the test runner (no exit
+  handlers), it left them with the rest of its 1800 s lease, and `--close` removed them. Not tested: a friend
+  joining from outside the LAN, NAT-PMP, a router with UPnP off, CGNAT.
 - **Self-test.** The same checks as mini_psnr.py, plus COOP_GET, against a native build of the server:
 
   ```

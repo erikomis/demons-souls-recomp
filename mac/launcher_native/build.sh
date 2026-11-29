@@ -12,8 +12,12 @@ app="$dest/DemonsSoulsLauncher.app"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/app/Contents/MacOS" "$tmp/app/Contents/Resources"
+# project/ds_upnp.cpp, the game's own router code, so Host shows the router's public address: C++, so compiled on
+# its own and linked with the C++ library.
+xcrun clang++ -std=c++17 -O2 -Wall -arch arm64 -mmacosx-version-min=12.0 \
+    -c "$root/project/ds_upnp.cpp" -o "$tmp/ds_upnp.o"
 xcrun clang -fobjc-arc -O2 -Wall -Wno-deprecated-declarations -arch arm64 -mmacosx-version-min=12.0 \
-    -framework Cocoa "$here/launcher.m" -o "$tmp/app/Contents/MacOS/DemonsSoulsLauncher"
+    -framework Cocoa "$here/launcher.m" "$tmp/ds_upnp.o" -lc++ -o "$tmp/app/Contents/MacOS/DemonsSoulsLauncher"
 # the flame mac/launcher/scripts/make_icon.py draws (not game art)
 icon="$root/mac/launcher/src-tauri/icons/icon.icns"
 [ -f "$icon" ] && cp "$icon" "$tmp/app/Contents/Resources/icon.icns"

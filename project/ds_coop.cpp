@@ -17,6 +17,8 @@
 #include <string.h>
 #include <string>
 #include <time.h>
+#include <chrono>
+#include <thread>
 #ifdef _WIN32
 #include <windows.h>
 #define COOP_SEP "\\"
@@ -32,6 +34,10 @@ extern "C" void ds_coop_server_set_key(const unsigned char* p, unsigned n);
 extern "C" void ds_coop_server_set_pos(int blk, const float* xyz);
 extern "C" int ds_coop_client_start(const char* server);
 extern "C" int ds_coop_client_host_name(char* out, unsigned cap, unsigned ms);
+/* ds_upnp.cpp: ask the router to forward ports to this machine (UPnP IGD, else NAT-PMP) */
+extern "C" int ds_upnp_open(const unsigned short* tcp_ports, int ntcp, const unsigned short* udp_ports, int nudp,
+                            unsigned lease_s, char* why, unsigned why_cap);
+extern "C" void ds_upnp_close(void);
 extern "C" int ds_coop_client_info(unsigned char* key, unsigned cap, unsigned* key_len, unsigned* ver,
                                    int* blk, float* xyz, unsigned* age_ms);
 
@@ -62,6 +68,7 @@ struct NetStart {
             if (srv && strchr(srv, ':')) port = atoi(strchr(srv, ':') + 1);
             if (!ds_coop_server_start(port))
                 fprintf(stderr, "[coop] could not start the co-op server on port %d: is another copy hosting?\n", port);
+            else open_router_ports((unsigned short)port);
         } else if (m[0] == 'g' || m[0] == 'G' || m[0] == 'j' || m[0] == 'J') {
             ds_coop_client_start(srv);
             unique_name();
@@ -71,6 +78,33 @@ struct NetStart {
 #else
         setenv("PSNR_RECONNECT", "1", 1);
 #endif
+    }
+
+    /* No port forwarding by hand: the host's game asks the router to forward the server's port (TCP + UDP) and the
+     * game's P2P port (UDP) to this machine (ds_upnp.cpp: UPnP, else NAT-PMP), on its own thread since discovery
+     * takes seconds. ds_upnp renews the lease (30 minutes, so a game killed outright leaves nothing open for long)
+     * and a normal exit removes them. Until the router has said yes this retries every 2 minutes. DES_COOP_UPNP=0
+     * turns it off (ports forwarded by hand, or a VPN). */
+    static void open_router_ports(unsigned short srv_port)
+    {
+        const char* e = getenv("DES_COOP_UPNP");
+        if (e && e[0] == '0') { fprintf(stderr, "[coop] router ports: not asked (DES_COOP_UPNP=0)\n"); return; }
+        const char* pp = getenv("PS3_NET_P2P_PORT");
+        const unsigned short p2p = (unsigned short)(pp && atoi(pp) > 0 ? atoi(pp) : 3658);
+        atexit(ds_upnp_close);   /* safe when nothing was opened; removes what a partly failed attempt did open */
+        std::thread([srv_port, p2p] {
+            for (std::string said;;) {
+                const unsigned short tcp[1] = { srv_port }, udp[2] = { srv_port, p2p };
+                char why[256] = "";
+                const int ok = ds_upnp_open(tcp, 1, udp, 2, 1800, why, sizeof why);
+                const std::string line = std::string(ok ? "open -- " : "not opened -- ") + why;
+                if (line != said)
+                    fprintf(stderr, "[coop] router ports TCP %u, UDP %u + %u: %s\n", srv_port, srv_port, p2p, line.c_str());
+                said = line;
+                if (ok) return;   /* ds_upnp keeps them renewed from here */
+                std::this_thread::sleep_for(std::chrono::minutes(2));
+            }
+        }).detach();
     }
 
     /* Two players with the same online name (both left at a default, two Steam Decks' "deck") are one player to
