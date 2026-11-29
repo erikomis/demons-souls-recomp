@@ -1,6 +1,6 @@
 # Co-op (experimental)
 
-> **Experimental.** Co-op is not in a release yet. An earlier developer version ran on a home network (LAN) between
+> **Experimental.** Co-op is new in v2026.11.29. An earlier developer version ran on a home network (LAN) between
 > a Linux PC (the Windows build through Proton) and a Mac; this Host / Join version has so far been tested as two
 > copies of the game on one PC.
 > Expect problems; the [known limits](#known-limits) below are the ones found so far, not all of them.

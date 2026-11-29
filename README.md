@@ -20,7 +20,7 @@ Discord, and a special thanks to zackcage6, who has been an immense help in test
 - **Four discs:** USA, Europe, Asia and Japan ([supported discs](#supported-discs)).
 - **Extras:** boss rush, Easy mode, god mode, OmniRoll, mana regen, texture packs, model import, and an Arabic
   translation.
-- **Seamless co-op (experimental, not in a release yet):** two players in one world, hosted from the launcher,
+- **Seamless co-op (experimental):** two players in one world, hosted from the launcher,
   with no official servers. See [docs/COOP.md](docs/COOP.md).
 
 The full development log is [docs/NOTES.md](docs/NOTES.md).
