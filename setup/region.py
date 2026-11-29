@@ -34,6 +34,16 @@ REGIONS = {
         'redump_page': 'http://redump.org/disc/28776/',
         'lifted_patch': 'lifted-code-eu.patch',
     },
+    'ASIA': {
+        'title_id': 'BCAS20071', 'serial': 'BCAS-20071', 'name': 'Asia',
+        'eboot_bin_sha256': '2c514fb72a0b3a5f9076e30622c0b011b7b65432cca144f77d09127db38f176a',
+        'eboot_elf_sha256': '9307f0c5b8e2079bfd9ae49a7f67ad95bebcc489f0326e663cb37d0bde6e4b43',
+        # an earlier build than the US one: the first job is the same image, the second a different version
+        'spurs_jobs': [(0x17A5D00, 384, 'B1463A6F2DF960AC'), (0x17A5E80, 2064, 'DE217DB1989C21EA')],
+        'lift_args': ['--code-end', '0x16f4534', '--chunks', '128'],
+        'redump_page': 'http://redump.org/disc/63200/',
+        'lifted_patch': 'lifted-code-asia.patch',
+    },
 }
 BY_TITLE = {r['title_id']: k for k, r in REGIONS.items()}
 DEFAULT = 'US'

@@ -1,0 +1,543 @@
+{
+ "func_00118FD8": {
+  "kind": "exact",
+  "target": "func_0011D798",
+  "score": 1.0,
+  "guess": "0011D3F8"
+ },
+ "func_00119670": {
+  "kind": "fuzzy",
+  "target": "func_0011F120",
+  "score": 0.881,
+  "runner_up": [
+   [
+    0.73,
+    "func_00127020"
+   ],
+   [
+    0.437,
+    "func_000C9198"
+   ]
+  ],
+  "guess": "0011DA90",
+  "us_lines": 4446
+ },
+ "func_00185158": {
+  "kind": "exact",
+  "target": "func_0018EA78",
+  "score": 1.0,
+  "guess": "0018EA78"
+ },
+ "func_00185530": {
+  "kind": "exact",
+  "target": "func_0018EF30",
+  "score": 1.0,
+  "guess": "0018EE50"
+ },
+ "func_0018EA78": {
+  "kind": "missing-in-us"
+ },
+ "func_00197890": {
+  "kind": "exact",
+  "target": "func_001A1198",
+  "score": 1.0,
+  "guess": "001A1198"
+ },
+ "func_001A1198": {
+  "kind": "missing-in-us"
+ },
+ "func_00280A08": {
+  "kind": "exact",
+  "target": "func_0028CDC0",
+  "score": 1.0,
+  "guess": "0028CDC0"
+ },
+ "func_00280DC4": {
+  "kind": "exact-19294",
+  "target": "func_0028D17C",
+  "score": 1.0,
+  "guess": "0028D17C"
+ },
+ "func_00280DC8": {
+  "kind": "fuzzy",
+  "target": "func_0028B898",
+  "score": 0.995,
+  "runner_up": [
+   [
+    0.82,
+    "func_0028DA68"
+   ],
+   [
+    0.76,
+    "func_002DA1D0"
+   ]
+  ],
+  "guess": "0028D180",
+  "us_lines": 644
+ },
+ "func_0028B898": {
+  "kind": "missing-in-us"
+ },
+ "func_002EC2B8": {
+  "kind": "fuzzy",
+  "target": "func_002F79D0",
+  "score": 0.954,
+  "runner_up": [
+   [
+    0.698,
+    "func_00301720"
+   ],
+   [
+    0.687,
+    "func_002FF408"
+   ]
+  ],
+  "guess": "002F77B0",
+  "us_lines": 175
+ },
+ "func_0030E740": {
+  "kind": "exact-2241",
+  "target": "func_00319A28",
+  "score": 1.0,
+  "guess": "0031A908"
+ },
+ "func_0030E750": {
+  "kind": "fuzzy",
+  "target": "func_0031A7C8",
+  "score": 0.847,
+  "runner_up": [
+   [
+    0.634,
+    "func_0031B838"
+   ],
+   [
+    0.628,
+    "func_00378888"
+   ]
+  ],
+  "guess": "0031A918",
+  "us_lines": 850
+ },
+ "func_003103F8": {
+  "kind": "fuzzy",
+  "target": "func_0031C5F8",
+  "score": 0.894,
+  "runner_up": [
+   [
+    0.65,
+    "func_002EBC88"
+   ],
+   [
+    0.623,
+    "func_0035C3B8"
+   ]
+  ],
+  "guess": "0031C4C8",
+  "us_lines": 1458
+ },
+ "func_00493E48": {
+  "kind": "manual",
+  "target": "func_004A3B68",
+  "score": 0.968,
+  "runner_up": [
+   [
+    0.887,
+    "func_004A4CC0"
+   ],
+   [
+    0.852,
+    "func_004E04D8"
+   ]
+  ],
+  "guess": "004A3D30",
+  "us_lines": 1230,
+  "note": "runner-up 004A4CC0 is func_00494F78s twin (0.999)"
+ },
+ "func_00494F78": {
+  "kind": "fuzzy",
+  "target": "func_004A4CC0",
+  "score": 0.999,
+  "runner_up": [
+   [
+    0.873,
+    "func_004A3B68"
+   ],
+   [
+    0.855,
+    "func_00500B00"
+   ]
+  ],
+  "guess": "004A4E60",
+  "us_lines": 981
+ },
+ "func_005277C0": {
+  "kind": "manual",
+  "target": "func_00539310",
+  "note": "hunk context unique there (global-fallback); fmatch guess window was off"
+ },
+ "func_00539310": {
+  "kind": "missing-in-us"
+ },
+ "func_005F6F58": {
+  "kind": "exact-2",
+  "target": "func_00607800",
+  "score": 1.0,
+  "guess": "00607800"
+ },
+ "func_005F71D0": {
+  "kind": "fuzzy",
+  "target": "func_00607A78",
+  "score": 0.874,
+  "runner_up": [
+   [
+    0.727,
+    "func_00608030"
+   ],
+   [
+    0.689,
+    "func_00612C08"
+   ]
+  ],
+  "guess": "00607A78",
+  "us_lines": 403
+ },
+ "func_00607A78": {
+  "kind": "missing-in-us"
+ },
+ "func_0072D950": {
+  "kind": "exact-3",
+  "target": "func_00741598",
+  "score": 1.0,
+  "guess": "00741598"
+ },
+ "func_0079BA30": {
+  "kind": "fuzzy",
+  "target": "func_007B1720",
+  "score": 0.992,
+  "runner_up": [
+   [
+    0.801,
+    "func_007DF548"
+   ],
+   [
+    0.771,
+    "func_007F3580"
+   ]
+  ],
+  "guess": "007B1720",
+  "us_lines": 128
+ },
+ "func_007BE978": {
+  "kind": "exact-4",
+  "target": "func_007D4C00",
+  "score": 1.0,
+  "guess": "007D96D8"
+ },
+ "func_007D9950": {
+  "kind": "exact-1744",
+  "target": "func_007F3130",
+  "score": 1.0,
+  "guess": "007F3130"
+ },
+ "func_0087DB28": {
+  "kind": "exact",
+  "target": "func_00896E90",
+  "score": 1.0,
+  "guess": "003969D0"
+ },
+ "func_00896E90": {
+  "kind": "missing-in-us"
+ },
+ "func_00EF09B8": {
+  "kind": "fuzzy",
+  "target": "func_00F203A8",
+  "score": 0.987,
+  "runner_up": [
+   [
+    0.763,
+    "func_00EFCB78"
+   ],
+   [
+    0.741,
+    "func_00EFA360"
+   ]
+  ],
+  "guess": "00F203B0",
+  "us_lines": 729
+ },
+ "func_00F203A8": {
+  "kind": "missing-in-us"
+ },
+ "func_00F5EAC0": {
+  "kind": "fuzzy",
+  "target": "func_00F8EE88",
+  "score": 0.869,
+  "runner_up": [
+   [
+    0.659,
+    "func_00F8FC40"
+   ],
+   [
+    0.603,
+    "func_00F85C40"
+   ]
+  ],
+  "guess": "00F81CF0",
+  "us_lines": 913
+ },
+ "func_00F5F878": {
+  "kind": "fuzzy",
+  "target": "func_00F8FC40",
+  "score": 0.827,
+  "runner_up": [
+   [
+    0.644,
+    "func_00F8EE88"
+   ],
+   [
+    0.585,
+    "func_00FBCAA0"
+   ]
+  ],
+  "guess": "00F82AA8",
+  "us_lines": 1297
+ },
+ "func_0001B8D0": {
+  "kind": "exact",
+  "target": "func_00019718",
+  "score": 1.0,
+  "guess": "00019718"
+ },
+ "func_00720F50": {
+  "kind": "exact",
+  "target": "func_007349B0",
+  "score": 1.0,
+  "guess": "00741028"
+ },
+ "func_0072D970": {
+  "kind": "exact-3",
+  "target": "func_007415B8",
+  "score": 1.0,
+  "guess": "007415B8"
+ },
+ "func_000CBB70": {
+  "kind": "fuzzy",
+  "target": "func_000CDDD8",
+  "score": 0.875,
+  "runner_up": [
+   [
+    0.701,
+    "func_000CE850"
+   ],
+   [
+    0.701,
+    "func_000CE6C8"
+   ]
+  ],
+  "guess": "000CDDD8",
+  "us_lines": 141
+ },
+ "func_00720F80": {
+  "kind": "exact",
+  "target": "func_007349E0",
+  "score": 1.0,
+  "guess": "00741058"
+ },
+ "func_004142A8": {
+  "kind": "exact",
+  "target": "func_004236E0",
+  "score": 1.0,
+  "guess": "004236E0"
+ },
+ "func_007216D0": {
+  "kind": "exact-3",
+  "target": "func_00735158",
+  "score": 1.0,
+  "guess": "00735150"
+ },
+ "func_007E40A8": {
+  "kind": "exact-5",
+  "target": "func_007FB730",
+  "score": 1.0,
+  "guess": "007FB730"
+ },
+ "func_00419610": {
+  "kind": "exact",
+  "target": "func_00428BA0",
+  "score": 1.0,
+  "guess": "00428958"
+ },
+ "func_007DAC50": {
+  "kind": "exact-2",
+  "target": "func_007F1F50",
+  "score": 1.0,
+  "guess": "007F1F50"
+ },
+ "func_0094F928": {
+  "kind": "exact-30",
+  "target": "func_0096DAD0",
+  "score": 1.0,
+  "guess": "0096DAD0"
+ },
+ "func_008AC558": {
+  "kind": "exact",
+  "target": "func_008C73C8",
+  "score": 1.0,
+  "guess": "008C73C8"
+ },
+ "func_00054D48": {
+  "kind": "fuzzy",
+  "target": "func_00052890",
+  "score": 0.706,
+  "runner_up": [
+   [
+    0.697,
+    "func_00052160"
+   ],
+   [
+    0.692,
+    "func_000553E8"
+   ]
+  ],
+  "guess": "000528E0",
+  "us_lines": 285
+ },
+ "func_00273BE0": {
+  "kind": "exact-93",
+  "target": "func_0027F648",
+  "score": 1.0,
+  "guess": "0027F648"
+ },
+ "func_003A1160": {
+  "kind": "fuzzy",
+  "target": "func_003B17C0",
+  "score": 0.965,
+  "runner_up": [
+   [
+    0.829,
+    "func_003CB558"
+   ],
+   [
+    0.825,
+    "func_003AC500"
+   ]
+  ],
+  "guess": "003B0350",
+  "us_lines": 240
+ },
+ "func_003A1700": {
+  "kind": "fuzzy",
+  "target": "func_003B1B28",
+  "score": 0.862,
+  "runner_up": [
+   [
+    0.792,
+    "func_003A2C28"
+   ],
+   [
+    0.717,
+    "func_0039C9F8"
+   ]
+  ],
+  "guess": "003B08F0",
+  "us_lines": 2834
+ },
+ "func_00414F88": {
+  "kind": "fuzzy",
+  "target": "func_004540C0",
+  "score": 0.98,
+  "runner_up": [
+   [
+    0.98,
+    "func_00454028"
+   ],
+   [
+    0.98,
+    "func_00453380"
+   ]
+  ],
+  "guess": "004243C0",
+  "us_lines": 25
+ },
+ "func_0053CFE8": {
+  "kind": "exact",
+  "target": "func_00551CF0",
+  "score": 1.0,
+  "guess": "00551CF0"
+ },
+ "func_00540D90": {
+  "kind": "fuzzy",
+  "target": "func_00553068",
+  "score": 0.888,
+  "runner_up": [
+   [
+    0.819,
+    "func_00552B10"
+   ],
+   [
+    0.802,
+    "func_005522D0"
+   ]
+  ],
+  "guess": "0054F488",
+  "us_lines": 443
+ },
+ "func_00776C98": {
+  "kind": "exact-3965",
+  "target": "func_0078D498",
+  "score": 1.0,
+  "guess": "0078D3F8"
+ },
+ "func_00777C90": {
+  "kind": "exact",
+  "target": "func_0078C598",
+  "score": 1.0,
+  "guess": "0078C598"
+ },
+ "func_00781658": {
+  "kind": "exact",
+  "target": "func_007964A0",
+  "score": 1.0,
+  "guess": "007982F8"
+ },
+ "func_007BEA58": {
+  "kind": "fuzzy",
+  "target": "func_007D4CE0",
+  "score": 0.936,
+  "runner_up": [
+   [
+    0.811,
+    "func_0078DDA8"
+   ],
+   [
+    0.793,
+    "func_00808D80"
+   ]
+  ],
+  "guess": "007D8968",
+  "us_lines": 273
+ },
+ "func_00DFF0D0": {
+  "kind": "exact",
+  "target": "func_00E2DED8",
+  "score": 1.0,
+  "guess": "00E2E080"
+ },
+ "func_006EE678": {
+  "kind": "fuzzy",
+  "target": "func_00701E38",
+  "score": 0.979,
+  "runner_up": [
+   [
+    0.836,
+    "func_006F42F8"
+   ],
+   [
+    0.824,
+    "func_00747D60"
+   ]
+  ],
+  "guess": "00701E38",
+  "us_lines": 310
+ }
+}
