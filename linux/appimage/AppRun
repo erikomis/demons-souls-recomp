@@ -1,9 +1,11 @@
 #!/bin/sh
 # Demon's Souls PC port -- Linux / Steam Deck setup + play kit (AppImage entry point).
 # The AppImage holds tools only (Python, LLVM clang-cl/lld-link, xwin, git, this repo's scripts). Your
-# game files, the recompiled code and the build live in a data folder: ~/DemonsSoulsRecomp, or
-# DS_HOME=/some/folder. Each start copies this kit's scripts and patches there, so a newer AppImage
-# updates an existing setup (patches re-applied, only changed code rebuilt).
+# game files, the recompiled code and the build live in a data folder: the first start asks where
+# (~/DemonsSoulsRecomp unless you pick another, e.g. an SD card) and remembers it; DS_HOME=/some/folder
+# overrides that for one start, and "folder" changes it. Each start copies this kit's scripts and
+# patches there, so a newer AppImage updates an existing setup (patches re-applied, only changed code
+# rebuilt).
 #
 #   DemonsSoulsRecomp-Setup-x86_64.AppImage            set up what is missing, then play
 #   ... setup [image.iso | image.zip | folder] [--key HEX] [--rpcs3 path] [--jobs N]
@@ -11,6 +13,7 @@
 #   ... build [--jobs N]                                 rebuild after changing code
 #   ... selftest [--cross-runtime]                       check the bundled tools (docs/LINUX.md)
 #   ... shell                                            a shell with the kit's tools on PATH
+#   ... folder [path]                                    show or change the data folder (GitHub issue #61)
 HERE=$(dirname "$(readlink -f "$0")")
 SELF=${APPIMAGE:-$(readlink -f "$0")}
 
@@ -53,13 +56,64 @@ case "$cmd" in
     export PATH="$PYHOME/bin:$DS_LLVM_DIR:$(dirname "$XWIN"):$PATH"
     echo "Kit tools on PATH (python, clang-cl, lld-link, xwin). Type exit to leave."
     exec "${SHELL:-/bin/sh}" ;;
-  ''|setup|play|build) ;;
-  -h|--help|help) sed -n '2,13p' "$HERE/AppRun"; exit 0 ;;
+  ''|setup|play|build|folder) ;;
+  -h|--help|help) sed -n '2,16p' "$HERE/AppRun"; exit 0 ;;
   *) echo "Unknown command $cmd (setup, play, build, selftest, shell)"; exit 1 ;;
 esac
 
-DS_HOME=${DS_HOME:-$HOME/DemonsSoulsRecomp}
-mkdir -p "$DS_HOME" || { echo "Cannot create $DS_HOME (set DS_HOME to another folder)"; pause; exit 1; }
+# The data folder (GitHub issue #61): DS_HOME for this start, else the one chosen before (remembered in
+# ~/.config), else ask once. A setup already in ~/DemonsSoulsRecomp (from before this question existed) is
+# used without asking, so updating changes nothing for it.
+CONF_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/demons-souls-recomp
+CONF=$CONF_DIR/appimage-data-folder
+DEFAULT_HOME=$HOME/DemonsSoulsRecomp
+fs_warning() {   # the Proton prefix (wineprefix/ in the data folder) needs a Linux file system
+  case "$(stat -f -c %T "$1" 2>/dev/null)" in
+    msdos|vfat|exfat|fuseblk|ntfs|ntfs3)
+      echo "Note: $1 is on a drive formatted for Windows ($(stat -f -c %T "$1")). Proton (which runs the game)"
+      echo "needs a Linux file system (ext4, btrfs, ...) for its files there: on such a drive the game may not"
+      echo "start. The Steam Deck formats SD cards as ext4, which is fine." ;;
+  esac
+}
+ask_home() {   # $1: the folder offered; prints the chosen one (the question goes to the terminal)
+  echo "Where should the game be set up? It needs about 15 GB free: the game files, the recompiled" >&2
+  echo "code and the build. Press Enter for the folder shown, or type another path." >&2
+  printf 'Folder [%s]: ' "$1" >&2
+  read -r ans || ans=
+  case "$ans" in "~"|"~/"*) ans=$HOME${ans#"~"} ;; esac
+  echo "${ans:-$1}"
+}
+remember_home() {
+  { mkdir -p "$CONF_DIR" && echo "$1" > "$CONF"; } || echo "(Could not save the choice in $CONF)"
+}
+if [ "$cmd" = folder ]; then   # show or change the remembered folder; files are not moved
+  cur=$(cat "$CONF" 2>/dev/null); cur=${cur:-$DEFAULT_HOME}
+  if [ $# -gt 0 ]; then new=$1; else echo "Data folder now: $cur"; new=$(ask_home "$cur"); fi
+  case "$new" in /*) ;; *) new=$PWD/$new ;; esac
+  mkdir -p "$new" || { echo "Cannot create $new"; pause; exit 1; }
+  remember_home "$new"
+  fs_warning "$new"
+  echo "Data folder: $new"
+  if [ "$new" != "$cur" ] && [ -d "$cur/game" ]; then
+    echo "Your existing setup stays in $cur: move its contents to $new to keep it (game files, saves in"
+    echo "gamedata/), or the next start sets up afresh there."
+  fi
+  pause; exit 0
+fi
+if [ -z "${DS_HOME:-}" ]; then
+  DS_HOME=$(cat "$CONF" 2>/dev/null)
+  if [ -z "$DS_HOME" ]; then
+    if [ -d "$DEFAULT_HOME/game" ] || [ -d "$DEFAULT_HOME/setup" ] || [ ! -t 0 ]; then
+      DS_HOME=$DEFAULT_HOME    # an existing setup, or no one to ask
+    else
+      DS_HOME=$(ask_home "$DEFAULT_HOME")
+      case "$DS_HOME" in /*) ;; *) DS_HOME=$PWD/$DS_HOME ;; esac
+    fi
+    mkdir -p "$DS_HOME" && remember_home "$DS_HOME"
+  fi
+fi
+mkdir -p "$DS_HOME" || { echo "Cannot create $DS_HOME (run the AppImage with: folder, to pick another)"; pause; exit 1; }
+fs_warning "$DS_HOME"
 # This kit's scripts and patches -> the data folder (your files there are left alone)
 cp -rf "$HERE/usr/share/demons-souls-recomp/." "$DS_HOME/" || { pause; exit 1; }
 chmod +x "$DS_HOME"/linux/*.sh 2>/dev/null
