@@ -399,6 +399,11 @@ above (game_coop from make_coop.py, saves in `coop/gamedata` copied from `gameda
 
   It prints `PASS (amber-tiger-lake-moon = 6.244.144.163)` (2026-11-29, Linux); the Python list was compared with
   the C one word by word, and the Python decode with the C one on 20,000 generated inputs (no difference).
+- **Merged with main (2026-11-29):** the EU lift gets the co-op hooks too (patches/lifted-code-eu.patch regenerated
+  with tools/port_patch_eu.py from the merged lifted-code.patch: 224 hunks ported, 0 rejected; applies to an
+  unpatched EU lift); co-op on the European disc has not been run. Main's Easy mode (fix 164) uses F7, which was
+  the dev "guest joins now" key: in Host / Join the F6 / F7 dev keys are off (joining is automatic there); dev
+  runs with DES_COOP_MAILBOX keep them.
 - **Self-test.** The same checks as mini_psnr.py, plus COOP_GET, against a native build of the server:
 
   ```

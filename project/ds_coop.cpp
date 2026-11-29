@@ -271,11 +271,12 @@ extern "C" int coop_poll(void)
     if (!g_mode) return 0;
     const unsigned long long t = ps3_qpc_us();
     if (g_mode == 1) {
-        if (key_edge(0x75 /* F6 */)) return 1;
+        /* F6 / F7 by hand only in dev runs: in Host / Join everything is automatic, and F7 is Easy mode (fix 164) */
+        if (!g_net && key_edge(0x75 /* F6 */)) return 1;
         if (g_auto && t >= g_next_us) { g_next_us = t + 1000000ull; return 1; }
         return 0;
     }
-    if (key_edge(0x76 /* F7 */)) { g_join_state = 0; return 1; }
+    if (!g_net && key_edge(0x76 /* F7 */)) { g_join_state = 0; return 1; }
     if (!g_auto || t < g_next_us) return 0;
     g_next_us = t + 3000000ull;
     { int hb = -1;      /* not while the host is known to be in another map (see "Following the host") */

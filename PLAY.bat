@@ -14,6 +14,12 @@ rem character name: type it, Enter = OK, Esc = Cancel (the game ignores keys whi
 rem "set DES_NAME=<name>" before launching skips the box and uses that name.
 rem God mode (fix 44): F9 in the game window turns it on / off (the window title says [GOD MODE - F9]):
 rem you cannot die and HP, MP and stamina stay full. "set DES_GOD=1" before launching starts with it on.
+rem Easy mode (fix 164): F7 turns it on / off ([EASY MODE - F7] in the title): attacks that hit you
+rem take half as much HP. "set DES_EASY=1" starts with it on; "set DES_EASY_DAMAGE=70" makes it 70 percent.
+rem Mana regen (QoL Fixes): "set DES_MANA_REGEN=1" gives MP back over time, 3 a second of game time
+rem ("set DES_MANA_REGEN_RATE=60" for another rate in MP a minute, 1-600).
+rem OmniRoll (fix 165): "set DES_OMNIROLL=1" makes locked-on rolls follow the stick at any angle ("Omnidirectional Roll" by
+rem hamzafallahi, Nexus Mods mod 192, built into the port).
 rem
 rem Every run is logged to logs\last_run_out.txt / last_run_err.txt (previous run kept as *_prev.txt).
 rem They grow by roughly 600 MB an hour. Attach the end of last_run_err.txt when you report a crash.
@@ -28,6 +34,8 @@ rem Uses the build SETUP.bat / BUILD.bat make (port\build_opt).
 rem DemonsSoulsLauncher.exe runs this file with the choices from its window as these variables;
 rem DES_LAUNCHER=1 (set by it) skips the pauses: the launcher reports errors itself.
 setlocal
+rem Python tools read and write UTF-8 whatever the Windows code page (on a Japanese cp932 PC the lift failed)
+set "PYTHONUTF8=1"
 rem In a network folder (\\server\share\..., GitHub #45) cmd cannot cd: pushd gives the share a drive
 rem letter while this window is open, and this file runs again from there.
 if not "%~d0"=="\\" goto :ds_local
@@ -330,7 +338,7 @@ exit /b 1
 rem STALE=1 when patches\ differs from what the last successful build used (see :play above).
 :stale
 set "STALE="
-for %%P in (ps3recomp-local.patch lifted-code.patch) do (
+for %%P in (ps3recomp-local.patch lifted-code.patch lifted-code-eu.patch) do (
   if not exist "%D%\port\build_opt\built\%%P" set "STALE=1"
   fc /b "%D%\patches\%%P" "%D%\port\build_opt\built\%%P" >nul 2>&1 || set "STALE=1"
 )

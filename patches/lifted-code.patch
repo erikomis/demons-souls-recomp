@@ -273,7 +273,7 @@ diff -ruN a/recompiled/ppu_recomp_009.cpp b/recompiled/ppu_recomp_009.cpp
  } while(0)
  
  /* Each lifted function opens with PPU_MM_SNAP; its loads and stores use that
-@@ -38897,8 +38899,602 @@
+@@ -38897,8 +38899,659 @@
          return;
  }
  
@@ -294,13 +294,31 @@ diff -ruN a/recompiled/ppu_recomp_009.cpp b/recompiled/ppu_recomp_009.cpp
 +#include <unistd.h>
 +static inline void Sleep(unsigned long ms) { usleep((useconds_t)(ms * 1000u)); }   /* macOS / Linux build */
 +#endif
-+/* The window title's suffix: god mode (fix 44) and the stutter recording (fix 46). */
-+static int g_des_title_god, g_des_title_marks = -1;   /* marks -1 = not recording */
++/* The window title's suffix: god mode (fix 44), Easy mode (fix 164) and the stutter recording (fix 46). */
++static int g_des_title_god, g_des_title_easy, g_des_title_marks = -1;   /* marks -1 = not recording */
 +static void des_title(void) {
 +    char s[128]; s[0] = 0;
 +    if (g_des_title_god) strcat(s, "  [GOD MODE - F9]");
++    if (g_des_title_easy) strcat(s, "  [EASY MODE - F7]");
 +    if (g_des_title_marks >= 0) snprintf(s + strlen(s), sizeof s - strlen(s), "  [RECORDING - F8 = stutter, %d marked]", g_des_title_marks);
 +    ps3_host_title_suffix(s);
++}
++/* Easy mode (PORT PATCH, NOTES fix 164). g_des_player_chr: the player's character (guest address; 0 = none:
++ * title, loading, or neither Easy mode nor god mode on), looked up once per game step in func_0001B8D0.
++ * g_des_easy_pct: the share of a hit's HP damage the player takes, 100 = Easy mode off. */
++static uint32_t g_des_player_chr;
++extern "C" int g_des_easy_pct;
++int g_des_easy_pct = 100;
++/* The HP damage a hit (func_00280DC8, ppu_recomp_023.cpp: the int at damage+0x14C) does to chr: unchanged
++ * unless chr is the player and Easy mode is on; then g_des_easy_pct percent of it, rounded half up, at
++ * least 1. Only HP: stamina, the flinch / stagger counters and the hit reactions still see the full damage. */
++extern "C" uint32_t des_easy_damage(uint32_t chr, uint32_t damage)
++{
++    const int pct = g_des_easy_pct;
++    if (pct >= 100 || !chr || chr != g_des_player_chr || (int32_t)damage <= 0) return damage;
++    long long d = ((long long)(int32_t)damage * pct + 50) / 100;
++    if (d < 1) d = 1;
++    return (uint32_t)d;
 +}
 +/* Where the player is (PORT DEBUG, NOTES fix 57): the lookups the event scripts' bindings use.
 + * The character: func_004142A8(obj, 10000) as in god mode; the map (area << 8 | block): the lookup
@@ -642,17 +660,45 @@ diff -ruN a/recompiled/ppu_recomp_009.cpp b/recompiled/ppu_recomp_009.cpp
 +     * and HP (+0x3C4, max +0x3C8) / MP (+0x3CC, max +0x3D0) / stamina (+0x3D4, max +0x3D8)
 +     * are refilled to their maximum. The character comes from the lookup every lua
 +     * binding uses (func_004142A8 on the object at TOC[-0x7884][-0x7F0C]). NOTES fix 44.
-+     * DES_GOD_DUMP=1 (PORT DEBUG): print the player's words chr+0x380..0x47C every 5 s. */
-+    { static int god = -1, clear_flag = 0, dump = -1; static unsigned long long dump_t;
++     * DES_GOD_DUMP=1 (PORT DEBUG): print the player's words chr+0x380..0x47C every 5 s.
++     * Easy mode (PORT PATCH, NOTES fix 164): F7 in the game window toggles it, DES_EASY=1 starts with it on.
++     * While on, hits do DES_EASY_DAMAGE percent (1..99, default 50) of their HP damage to the player
++     * (des_easy_damage above, called by the hit-damage function func_00280DC8). The player's character is
++     * kept in g_des_player_chr for it while Easy mode or god mode is on. With god mode also on, god mode wins
++     * (HP is refilled every step anyway).
++     * Mana regen (PORT PATCH, QoL): DES_MANA_REGEN=1 gives the player MP back over time, DES_MANA_REGEN_RATE MP a
++     * minute of game time (1..600, default 180 = 3 a second), counted with the game's step (0x018C8DB4) so it is the same at any
++     * frame rate. Only while alive and below max MP; god mode (MP always full) wins. */
++    { static int god = -1, clear_flag = 0, dump = -1, easy = 0, easy_pct = 50; static unsigned long long dump_t;
++      static int mana = 0, mana_rate = 180; static float mana_acc = 0.0f;
 +      if (god < 0) { const char* e = getenv("DES_GOD"); god = (e && *e == '1') ? 1 : 0;
 +                     const char* d = getenv("DES_GOD_DUMP"); dump = d ? 1 : 0;
-+                     if (god) { fprintf(stderr, "[des] god mode ON (DES_GOD)\n"); g_des_title_god = 1; des_title(); } }
++                     if (god) { fprintf(stderr, "[des] god mode ON (DES_GOD)\n"); g_des_title_god = 1; des_title(); }
++                     const char* ez = getenv("DES_EASY"); easy = (ez && *ez == '1') ? 1 : 0;
++                     const char* ep = getenv("DES_EASY_DAMAGE");
++                     if (ep && *ep) { const int p = atoi(ep);
++                         if (p >= 1 && p <= 99) easy_pct = p;
++                         else fprintf(stderr, "[des] DES_EASY_DAMAGE=%s ignored (1..99), using %d\n", ep, easy_pct); }
++                     g_des_easy_pct = easy ? easy_pct : 100;
++                     if (easy) { fprintf(stderr, "[des] easy mode ON (DES_EASY): the player takes %d%% of hit damage\n", easy_pct);
++                                 g_des_title_easy = 1; des_title(); }
++                     const char* mr = getenv("DES_MANA_REGEN"); mana = (mr && *mr == '1') ? 1 : 0;
++                     const char* mq = getenv("DES_MANA_REGEN_RATE");
++                     if (mq && *mq) { const int r = atoi(mq);
++                         if (r >= 1 && r <= 600) mana_rate = r;
++                         else fprintf(stderr, "[des] DES_MANA_REGEN_RATE=%s ignored (1..600), using %d\n", mq, mana_rate); }
++                     if (mana) fprintf(stderr, "[des] mana regen ON (DES_MANA_REGEN): %d MP a minute\n", mana_rate); }
 +      if (ps3_host_hotkey(0x78 /* VK_F9 */)) {
 +          god = !god; if (!god) clear_flag = 1;
 +          fprintf(stderr, "[des] god mode %s (F9)\n", god ? "ON" : "OFF");
 +          g_des_title_god = god; des_title(); }
++      if (ps3_host_hotkey(0x76 /* VK_F7 */)) {
++          easy = !easy; g_des_easy_pct = easy ? easy_pct : 100;
++          fprintf(stderr, "[des] easy mode %s (F7)\n", easy ? "ON" : "OFF");
++          g_des_title_easy = easy; des_title(); }
 +      const int want_dump = dump && ps3_qpc_us() - dump_t >= 5000000ull;
-+      if (god || clear_flag || want_dump) {
++      if (!(god || clear_flag || want_dump || easy || mana)) g_des_player_chr = 0;
++      else {
 +          const uint32_t toc = vm_read32((uint32_t)ctx->gpr[2] - 0x7884);
 +          const uint32_t pp = toc ? vm_read32(toc - 0x7F0C) : 0;
 +          const uint32_t obj = pp ? vm_read32(pp) : 0;
@@ -663,6 +709,7 @@ diff -ruN a/recompiled/ppu_recomp_009.cpp b/recompiled/ppu_recomp_009.cpp
 +              ctx->lr = 0x0001B8D0; func_004142A8(ctx); DRAIN_TRAMPOLINE(ctx);
 +              chr = (uint32_t)ctx->gpr[3];
 +              *ctx = save; }
++          g_des_player_chr = chr;
 +          if (chr) {
 +              const uint64_t fl = vm_read64(chr + 0x310);
 +              if (god) {
@@ -674,6 +721,16 @@ diff -ruN a/recompiled/ppu_recomp_009.cpp b/recompiled/ppu_recomp_009.cpp
 +                  const int32_t sp = (int32_t)vm_read32(chr + 0x3D4), sp_max = (int32_t)vm_read32(chr + 0x3D8);
 +                  if (sp < sp_max) vm_write32(chr + 0x3D4, (uint32_t)sp_max);
 +              } else if (clear_flag) { vm_write64(chr + 0x310, fl & ~0x10ull); clear_flag = 0; }
++              if (mana && !god) {
++                  const int32_t hp = (int32_t)vm_read32(chr + 0x3C4);
++                  const int32_t mp = (int32_t)vm_read32(chr + 0x3CC), mp_max = (int32_t)vm_read32(chr + 0x3D0);
++                  if (hp > 0 && mp >= 0 && mp < mp_max) {
++                      const uint32_t w = vm_read32(0x018C8DB4); float st; memcpy(&st, &w, 4);
++                      if (st > 0.0f && st < 0.5f) mana_acc += st * (float)mana_rate / 60.0f;
++                      if (mana_acc >= 1.0f) { const int32_t add = (int32_t)mana_acc; mana_acc -= (float)add;
++                          vm_write32(chr + 0x3CC, (uint32_t)(mp + add < mp_max ? mp + add : mp_max)); }
++                  } else mana_acc = 0.0f;
++              }
 +              if (want_dump) { dump_t = ps3_qpc_us();
 +                  fprintf(stderr, "[des] player chr %08X:", chr);
 +                  for (uint32_t o = 0x380; o < 0x480; o += 4) fprintf(stderr, "%s%03X=%d", o % 0x20 ? " " : "\n  ", o, (int32_t)vm_read32(chr + o));
@@ -1394,6 +1451,25 @@ diff -ruN a/recompiled/ppu_recomp_023.cpp b/recompiled/ppu_recomp_023.cpp
          /* nop */;
          { int64_t a = (int32_t)ctx->gpr[3]; int64_t b = (int64_t)0; uint32_t cr_val = ((a < b) ? 8 : (a > b) ? 4 : 2) | ((ctx->xer >> 31) & 1u); ctx->cr = (ctx->cr & ~(0xFu << 0)) | (cr_val << 0); }
          if (((ctx->cr >> 1) & 1)) goto loc_0026C718;
+@@ -29626,6 +29636,10 @@
+         { g_trampoline_fn = (void(*)(void*))func_00280DC8; return; }
+ }
+ 
++/* Easy mode (PORT PATCH, NOTES fix 164), defined in ppu_recomp_011.cpp: the hit below passes its HP damage
++ * through des_easy_damage() while g_des_easy_pct < 100. */
++extern "C" int g_des_easy_pct;
++extern "C" uint32_t des_easy_damage(uint32_t chr, uint32_t damage);
+ void func_00280DC8(ppu_context* ctx) {
+     PPU_MM_SNAP
+         uint64_t _cs_19 = ctx->gpr[19];
+@@ -29683,6 +29697,7 @@
+         ctx->gpr[29] = ctx->gpr[25] | ctx->gpr[25];
+         if ((!((ctx->cr >> 1) & 1))) goto loc_002810C0;
+         ctx->gpr[0] = vm_read32(ctx->gpr[28] + 0x14C);
++        if (g_des_easy_pct < 100) ctx->gpr[0] = des_easy_damage((uint32_t)ctx->gpr[27], (uint32_t)ctx->gpr[0]);   /* Easy mode */
+         ctx->gpr[31] = (uint64_t)0 - ctx->gpr[0];
+         { int64_t a = (int32_t)ctx->gpr[31]; int64_t b = (int64_t)0; uint32_t cr_val = ((a < b) ? 8 : (a > b) ? 4 : 2) | ((ctx->xer >> 31) & 1u); ctx->cr = (ctx->cr & ~(0xFu << 0)) | (cr_val << 0); }
+         if (((ctx->cr >> 3) & 1)) goto loc_002810B0;
 diff -ruN a/recompiled/ppu_recomp_024.cpp b/recompiled/ppu_recomp_024.cpp
 --- a/recompiled/ppu_recomp_024.cpp	2026-10-31 08:09:10.941579000 -0700
 +++ b/recompiled/ppu_recomp_024.cpp	2026-10-31 08:09:16.653709900 -0700
@@ -1496,6 +1572,159 @@ diff -ruN a/recompiled/ppu_recomp_026.cpp b/recompiled/ppu_recomp_026.cpp
  } while(0)
  
  /* Each lifted function opens with PPU_MM_SNAP; its loads and stores use that
+@@ -11155,6 +11157,106 @@
+         { g_trampoline_fn = (void(*)(void*))func_0030E520; return; }
+ }
+ 
++/* OmniRoll (PORT PATCH, NOTES fix 165): "Demon's Souls: Omnidirectional Roll" 1.4.1 by hamzafallahi (Nexus
++ * Mods, Demon's Souls mod 192; https://github.com/hamzafallahi/DeS-OmniRoll; MIT, notice in
++ * docs/third_party/DeS-OmniRoll-LICENSE.txt). The mod is an RPCS3 code patch (a code cave the game branches
++ * to), which a recompiled game cannot take; this is its v1.4 code (patches/DeS_OmniRoll_US_BLUS30443.yml)
++ * rebuilt in C, same steps, same constants, the game's own stick reader and atan2f. DES_OMNIROLL=1 turns it
++ * on; DES_OMNIROLL_LOG=1 prints each roll it changes.
++ *   - des_omniroll(): at the four places the roll decision func_0030E750 raises a roll-direction flag of the
++ *     PadManipulator (r14; ctrl = the character controller, r15): locked on (ctrl+0x139 == 0) with the raw left
++ *     stick outside the game's roll deadzone, the character turns to the stick direction measured from the
++ *     direction to the lock-on target and plays the forward roll (front half) or the back roll aimed along the
++ *     stick (back half); unlocked with movement (|PadManipulator+0x60| > 0.5), it faces the real move direction
++ *     and plays the forward roll (the vanilla mirrored-diagonal fix). Otherwise the game's own flag.
++ *   - des_omniroll_hold(): after every roll decision (the call in func_003103F8), the new facing is held for
++ *     0.3 s of the game's frame time, so lock-on cannot pull it back at the start of the roll. */
++static int g_des_omniroll = -1, g_des_omniroll_log;
++static float g_des_omniroll_hold_left, g_des_omniroll_hold_yaw;
++static int des_omniroll_on(void)
++{
++    if (g_des_omniroll < 0) {
++        const char* e = getenv("DES_OMNIROLL"); g_des_omniroll = (e && *e == '1') ? 1 : 0;
++        const char* l = getenv("DES_OMNIROLL_LOG"); g_des_omniroll_log = (l && *l == '1') ? 1 : 0;
++        if (g_des_omniroll) fprintf(stderr, "[des] omniroll ON (DES_OMNIROLL): locked-on rolls follow the stick\n");
++    }
++    return g_des_omniroll;
++}
++static float des_omniroll_rdf(const ppu_mm* m, uint32_t a) { const uint32_t u = vm_read32_mm(m, a); float f; memcpy(&f, &u, 4); return f; }
++static void des_omniroll_wrf(const ppu_mm* m, uint32_t a, float f) { uint32_t u; memcpy(&u, &f, 4); vm_write32_mm(m, a, u); }
++/* The game's atan2f (func_0094F928, f1 = a, f2 = b -> f1), as the mod calls it. ctx is saved by the caller. */
++static float des_omniroll_atan2(ppu_context* ctx, float a, float b)
++{
++    ctx->fpr[1] = a; ctx->fpr[2] = b;
++    ctx->lr = 0x0030E750; func_0094F928(ctx); DRAIN_TRAMPOLINE(ctx);
++    return (float)ctx->fpr[1];
++}
++/* flag: the direction flag the game raises here (0x93 forward, 0x94 back, 0x95 left, 0x96 right). Returns the one
++ * to raise instead (the PadManipulator byte at that offset). Every register is as it was on return. */
++static uint32_t des_omniroll(ppu_context* ctx, uint32_t flag)
++{
++    if (!des_omniroll_on()) return flag;
++    PPU_MM_SNAP
++    const float pi = 3.14159265f, two_pi = 6.28318531f, half_pi = 1.57079633f, hold_s = 0.3f;
++    const uint32_t pm = (uint32_t)ctx->gpr[14], ctrl = (uint32_t)ctx->gpr[15];
++    const ppu_context save = *ctx;
++    uint32_t raise = flag;
++    if (vm_read8(ctrl + 0x139) == 0) {                     /* locked on */
++        /* the raw left stick: func_001C3000(out, pad device, 0x11, 0x10) on an own 0x80-byte frame, as the
++         * mod does (the roll decision keeps the pad device at its sp+0x78) */
++        const uint32_t sp = (uint32_t)ctx->gpr[1], fr = sp - 0x80;
++        vm_write64(fr, sp);
++        ctx->gpr[1] = fr; ctx->gpr[3] = fr + 0x60; ctx->gpr[4] = vm_read32(sp + 0x78);
++        ctx->gpr[5] = 0x11; ctx->gpr[6] = 0x10;
++        ctx->lr = 0x0030E750; func_001C3000(ctx); DRAIN_TRAMPOLINE(ctx);
++        const float x = des_omniroll_rdf(&_mm, fr + 0x60), y = des_omniroll_rdf(&_mm, fr + 0x64);
++        const float dz = des_omniroll_rdf(&_mm, vm_read32((uint32_t)save.gpr[30] - 0x7E50));   /* the game's roll deadzone */
++        if (x * x + y * y > dz * dz) {
++            const float a0 = des_omniroll_atan2(ctx, x, y);   /* stick angle: 0 = up, + = right */
++            uint32_t xf = vm_read32(ctrl + 0x10);              /* transform: rotation (x, yaw, z, w), position at +0x10 */
++            float ref = des_omniroll_rdf(&_mm, xf + 4);         /* no usable target: the current yaw */
++            const uint32_t pl = vm_read32(ctrl + 0x4);          /* PlayerIns: lock-on target point at +0x110 */
++            const float dx = des_omniroll_rdf(&_mm, xf + 0x10) - des_omniroll_rdf(&_mm, pl + 0x110);
++            const float dzz = des_omniroll_rdf(&_mm, xf + 0x18) - des_omniroll_rdf(&_mm, pl + 0x118);
++            if (dx * dx + dzz * dzz > 0.0001f) ref = des_omniroll_atan2(ctx, dx, dzz);   /* yaw facing the target */
++            float a = a0;
++            raise = 0x93;                                      /* front half: forward roll */
++            if (!(fabsf(a) <= half_pi)) {                      /* back half: back roll, aimed along the stick */
++                raise = 0x94;
++                if (!(a <= 0.0f)) a -= pi; else a += pi;
++            }
++            float yaw = ref + a;
++            if (!(yaw <= pi)) yaw -= two_pi;
++            if (!(yaw >= -pi)) yaw += two_pi;
++            xf = vm_read32(ctrl + 0x10);
++            des_omniroll_wrf(&_mm, xf + 4, yaw);
++            g_des_omniroll_hold_yaw = yaw; g_des_omniroll_hold_left = hold_s;
++            if (g_des_omniroll_log)
++                fprintf(stderr, "[des] omniroll: locked roll, stick %.0f deg, flag 0x%02X -> 0x%02X, yaw %.2f\n",
++                        a0 * 57.29578f, flag, raise, yaw);
++        }
++    } else {                                               /* unlocked */
++        const float mx = des_omniroll_rdf(&_mm, pm + 0x60), mz = des_omniroll_rdf(&_mm, pm + 0x68);   /* move vector */
++        if (mx * mx + mz * mz > 0.25f) {
++            const float yaw = des_omniroll_atan2(ctx, -mx, -mz);   /* yaw facing the move direction */
++            des_omniroll_wrf(&_mm, vm_read32(ctrl + 0x10) + 4, yaw);
++            g_des_omniroll_hold_yaw = yaw; g_des_omniroll_hold_left = hold_s;
++            raise = 0x93;
++            if (g_des_omniroll_log && flag != 0x93)
++                fprintf(stderr, "[des] omniroll: unlocked roll, flag 0x%02X -> 0x93, yaw %.2f\n", flag, yaw);
++        }
++    }
++    *ctx = save;
++    return raise;
++}
++/* After each roll decision: hold the roll's facing (dt = the frame time the decision got, ctrl = its r5). */
++static void des_omniroll_hold(double dt, uint32_t ctrl)
++{
++    if (!(g_des_omniroll_hold_left > 0.0f)) return;
++    PPU_MM_SNAP
++    g_des_omniroll_hold_left -= (float)dt;
++    des_omniroll_wrf(&_mm, vm_read32(ctrl + 0x10) + 4, g_des_omniroll_hold_yaw);
++}
+ void func_0030E750(ppu_context* ctx) {
+     PPU_MM_SNAP
+         uint64_t _cs_14 = ctx->gpr[14];
+@@ -11499,7 +11601,7 @@
+         if ((!((ctx->cr >> 3) & 1))) goto loc_0030F30C;
+         ctx->gpr[0] = (int64_t)(int32_t)(1);
+         vm_write8(ctx->gpr[14] + 0x158, ctx->gpr[0]);
+-        vm_write8(ctx->gpr[14] + 0x95, ctx->gpr[0]);
++        vm_write8(ctx->gpr[14] + des_omniroll(ctx, 0x95), ctx->gpr[0]);   /* OmniRoll (PORT PATCH, NOTES fix 165) */
+         goto loc_0030EA80;
+ loc_0030EC10:
+         { uint32_t tmp = vm_read32(ctx->gpr[30] + -0x7F88); float ftmp; memcpy(&ftmp, &tmp, 4); ctx->fpr[26] = ftmp; }
+@@ -11937,7 +12039,7 @@
+ loc_0030F2C4:
+         ctx->gpr[0] = (int64_t)(int32_t)(1);
+         vm_write8(ctx->gpr[14] + 0x158, ctx->gpr[0]);
+-        vm_write8(ctx->gpr[14] + 0x96, ctx->gpr[0]);
++        vm_write8(ctx->gpr[14] + des_omniroll(ctx, 0x96), ctx->gpr[0]);   /* OmniRoll (PORT PATCH, NOTES fix 165) */
+         goto loc_0030EA80;
+ loc_0030F2D4:
+         ctx->gpr[3] = ctx->gpr[1] + (int64_t)(0x74);
+@@ -11953,7 +12055,7 @@
+ loc_0030F2FC:
+         ctx->gpr[0] = (int64_t)(int32_t)(1);
+         vm_write8(ctx->gpr[14] + 0x158, ctx->gpr[0]);
+-        vm_write8(ctx->gpr[14] + 0x93, ctx->gpr[0]);
++        vm_write8(ctx->gpr[14] + des_omniroll(ctx, 0x93), ctx->gpr[0]);   /* OmniRoll (PORT PATCH, NOTES fix 165) */
+         goto loc_0030EA80;
+ loc_0030F30C:
+         { double a = ctx->fpr[30]; double b = ctx->fpr[0]; uint32_t cr_val = (a != a || b != b) ? 1 : (a < b) ? 8 : (a > b) ? 4 : 2; ctx->cr = (ctx->cr & ~(0xFu << 0)) | (cr_val << 0); }
+@@ -11995,7 +12097,7 @@
+ loc_0030F394:
+         ctx->gpr[0] = (int64_t)(int32_t)(1);
+         vm_write8(ctx->gpr[14] + 0x158, ctx->gpr[0]);
+-        vm_write8(ctx->gpr[14] + 0x94, ctx->gpr[0]);
++        vm_write8(ctx->gpr[14] + des_omniroll(ctx, 0x94), ctx->gpr[0]);   /* OmniRoll (PORT PATCH, NOTES fix 165) */
+         goto loc_0030EA80;
+ loc_0030F3A4:
+         ctx->lr = 0x0030F3A8; func_00271A68(ctx); DRAIN_TRAMPOLINE(ctx);
+@@ -13590,7 +13692,9 @@
+         ctx->fpr[1] = ctx->fpr[30];
+         ctx->gpr[3] = ctx->gpr[15] | ctx->gpr[15];
+         ctx->gpr[5] = vm_read64(ctx->gpr[1] + 0x488);
++        { const double _or_dt = ctx->fpr[1]; const uint32_t _or_ctrl = (uint32_t)ctx->gpr[5];   /* OmniRoll (PORT PATCH) */
+         ctx->lr = 0x00310A64; func_0030E750(ctx); DRAIN_TRAMPOLINE(ctx);
++        des_omniroll_hold(_or_dt, _or_ctrl); }
+         vm_write8(ctx->gpr[31] + 0x8B, ctx->gpr[17]);
+         ctx->gpr[11] = vm_read8(ctx->gpr[1] + 0x450);
+         ctx->gpr[9] = vm_read32(ctx->gpr[1] + 0x3A4);
 diff -ruN a/recompiled/ppu_recomp_027.cpp b/recompiled/ppu_recomp_027.cpp
 --- a/recompiled/ppu_recomp_027.cpp	2026-10-31 08:09:11.051243300 -0700
 +++ b/recompiled/ppu_recomp_027.cpp	2026-10-31 08:09:16.787079000 -0700

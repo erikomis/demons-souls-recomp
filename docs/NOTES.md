@@ -3478,6 +3478,52 @@ Don't run ps3recomp tools with `-P`/`-I`: they import sibling modules from their
       not minimised, frames or not; a minimised or closed window still stops it unless frames are being presented.
     - Checked (sandbox copy, LD_GPU_WARM=2 LD_GPU_TS=1, 45 s from start): the first one-second line already shows
       853 ms of warm chunks, then 960-1000 ms in every second while the game itself used 0.1% of the GPU.
+208. **Crash at the first Nexus arrival (GitHub #50, #44): the render thread dies in free(); Windows' crash record
+     in the REPORT zip (2026-11-16):**
+    - #50 (i7-9700F, RTX 3080, v2026.11.15, 30 fps): tutorial -> Vanguard -> the first arrival in the Nexus. At
+      (0, 479.8, -32.15), turning the camera left, the game closed. #44 (i5-1334U, Iris Xe) crashed at the same
+      coordinates with an access violation on the render thread.
+    - Symbolised: the player's stall-sampler RVAs match the v2026.11.15 SETUP build exactly. All 96 return
+      addresses land after call instructions; the exe was relinked with /MAP and is byte-identical apart from its
+      timestamp.
+    - Where each thread was:
+      - The render/vblank thread sat in _free_base <- ld_pso_harvest (free(j->ps) of a finished pipeline job),
+        9 ntdll frames deep, from 1 ms after the last present.
+      - The main thread and HighGraphics were in waits downstream of that.
+      - Then every thread stopped for about 4.4 s, the audio mixer and the perf thread included. HighGraphics'
+        Sleep(0) poll used 4% instead of 100%. The process ended with no [CRASH] line.
+    - That is Windows ending the process on heap corruption (0xC0000374 via Windows Error Reporting), which
+      skips our exception filters. Inferred, not proven: the sampler keeps no ntdll frames.
+    - The pipeline-job lifecycle reviewed clean (state and SetEvent under g_ld_pq_lock, harvest only on finished
+      jobs). So free() only found damage done elsewhere: the renderer, the runtime or the driver, all on one heap.
+    - Tried and dropped: HeapValidate before those frees (and a whole-heap LD_HEAP_CHECK mode).
+      - A standalone test on Windows 11 26300 (clang-cl, /MT and /MD; the CRT heap is GetProcessHeap()): blocks
+        of 40 B to 600 KB, overrun by 8-64 bytes into the next block.
+      - HeapValidate called every block, its neighbour and the whole heap valid, every time. The next free()
+        then ended the process with 0xC0000374, no message.
+      - So that check would never fire. It does show the #50 signature: a silent death in free() with that
+        code.
+    - Shipped:
+      - tools/make_report.py adds crash.txt to the REPORT zip: Windows' event-log entries (1000/1001/1002) and
+        Windows Error Reporting lines for DemonsSoulsRecomp.exe from the run's start to 5 min after its last log
+        line. The next report says the exception code and the faulting module.
+      - Checked on this PC: it finds a Nov 6 test crash (nvwgf2umx.dll, 0xc0000409), with the user name scrubbed.
+      - Review fixes in the same change:
+        - PowerShell output comes back base64-encoded UTF-8; localised text in the console code page crashed the
+          decode.
+        - Events match on their insertion strings too; Message is empty when the provider's text cannot load.
+        - The WER file lists are dropped, and the 8.3 short home path is scrubbed as well.
+        - Per-user WER folders are searched.
+        - A run folder name written in a non-Gregorian calendar falls back to the folder's creation time.
+      - README troubleshooting: "The game closes by itself with no message: run REPORT.bat right away".
+    - Next: catch the damaging write itself.
+      - Use full page heap on a TEST copy only. Image File Execution Options for DemonsSoulsRecomp.exe with
+        UseFilter + FilterFullPath set to the test copy's exe, so the player's own install is untouched. It
+        needs admin, so the user sets it up.
+      - Play the tutorial into the first Nexus arrival (a warp does not replay it; fix 148's warp repro never
+        crashed) and turn the camera at that spot.
+      - Page heap faults at the overrunning write, and our crash filter then names it.
+      - Do this on the RTX 3070 PC.
 - **Test runs vs the user's game:** a test helper's `taskkill /F /IM DemonsSoulsRecomp.exe` killed the
   user's PLAY_DEMONS_SOULS.bat session (exit code 1). Test runs now live in DemonsSouls\testenv (own
   gamedata/saves and hdd0/hdd1, cwd there), end only their own process, run with AUDIO_MUTE=1,
@@ -3747,6 +3793,65 @@ Don't run ps3recomp tools with `-P`/`-I`: they import sibling modules from their
        refresh the windowed layer does not get. Not checked: a 60 Hz external screen, moving the window to
        another screen mid-game, by eye (all of this is from presented times), fights and menus.
 
+304. **Android: the APK builds on macOS too (2026-11-17, MacBook M2 Pro, macOS; scripts shared with Linux):**
+     - The four android/*.sh scripts assumed a Linux PC: the SDK in ~/Android/sdk, the NDK's host tools under
+       toolchains/llvm/prebuilt/linux-x86_64 (build_apk.sh's llvm-strip: "no llvm-strip in the NDK" on a Mac,
+       where the folder is darwin-x86_64, a universal binary despite the name), `sort -V`, and messages that
+       name linux/native/build.sh. macOS's /usr/bin/java is a stub, so gradlew found no Java either.
+     - Fix: android/env.sh, sourced by all four (NOT Mac-only files: the Linux build runs through it too). It
+       picks by `uname -s`: the SDK default (~/Android/sdk, ~/Library/Android/sdk on macOS,
+       %LOCALAPPDATA%\Android\Sdk under Git Bash / MSYS2), the NDK host folder and an .exe suffix, the
+       prefix and source folders beside the SDK folder (Linux: ~/Android/prefix-arm64 and ~/Android/src, as
+       before), JAVA_HOME on macOS when unset (Homebrew's openjdk@17, else /usr/libexec/java_home -v 17),
+       and the lift command to name in messages. The newest NDK / build-tools are picked by a numeric sort
+       on the folder names instead of `sort -V`. Every value can still be set from the environment.
+     - No change was needed in the C/C++ sources, CMake, Gradle or the patches: Homebrew's cmake 4.4.5 and
+       ninja 1.13.2 configure SDL2 2.30.12, glslang 15.4.0 and the game with the NDK toolchain as they are.
+     - Built here from origin/main da498ec in a separate worktree, lifted with mac/rebuild.sh toolkit lift:
+       libmain.so 2.0 GB with debug info, 330,474,144 bytes stripped (aarch64, exports SDL_main and the touch
+       pad's JNI function, LOAD segments 16 KB aligned); app-debug.apk 322 MB, both libraries stored
+       uncompressed, `zipalign -c -P 16` passes, minSdk 29 / compileSdk 35.
+     - Slow here: the compile took 68 min wall (42,671 s of compiler time over 326 steps; the four largest
+       lifted files 23-28 min each) against 10 min 41 s / 8,294 s on the Ryzen 7 5800X. The Mac has 16 GB
+       and ninja ran 12 jobs of up to 2 GB each; memory pressure is the suspect, NOT measured. Try JOBS=6.
+       The APK step took 43 s (first run, with Gradle's downloads).
+     - NOT tested: the APK was not installed or run anywhere (no phone connected, no emulator), so nothing
+       says a Mac-built APK behaves as the Linux-built one. The Linux and Windows paths of env.sh were not
+       run: Linux keeps its old defaults by reading; Windows (Git Bash) is written blind, and gradlew.bat is
+       not in the repository.
+
+305. **macOS: the internal resolution reaches the window; MetalFX, window modes, colour LUTs, texture packs; SPU,
+     SPURS and Metal fixes; native regression tests (2026-11-19, branch macos-perf-2 merged over fixes 300-303):**
+     - Internal resolution on the window launcher: fix 300 renders at the scale, but the host surfaces were asked
+       for at the guest's size (host_attach(s_width, s_height)), and tools/host_window makes what it is asked for,
+       so the present point-sampled 2560x1440 down to 1280x720 and the window stretched that. The display surfaces
+       (host surfaces, the backend's own drawable, the headless target) are now res_px() of the guest's size, with
+       the scale from rsx_draw_engine_res_scale_wanted(), so the picture leaves at the internal size. The scale
+       itself is fix 300's (per target, shadow maps at the guest's size, ZPASS and readback at guest pixels).
+     - The polygon offset's slope term is multiplied by the target's scale at encode: it multiplies the depth
+       change per pixel, which a target rs times finer has rs times less of (decals and other offset geometry
+       kept half their offset at 2x).
+     - PS3_UPSCALE=metalfx (MetalFX spatial, macOS 13+, loaded at run time), PS3_WINDOW_MODE / PS3_DISPLAY /
+       PS3_VSYNC / PS3_WINDOW_ICON (tools/host_window and the backend's window), PS3_LUT / PS3_LUT_PRESET /
+       PS3_LUT_STRENGTH / PS3_VIGNETTE / PS3_GRAIN (a present pass built only when one is on), PS3_MODS /
+       PS3_MODS_DIR / PS3_MODS_DUMP (texture packs through the backend's image_load / image_save; Mac and Linux).
+       The keyboard / mouse icons (fix 134) are separate and unchanged. mac/launcher drives them and now passes
+       DES_RES_SCALE (and clears LD_RES_SCALE) instead of its own variable.
+     - SPU / SPURS: WAIT_SIGNAL consumes its bit under the lock-line lock and rechecks through an epoch, so a
+       signal between the test and the sleep is not slept through; the taskset shutdown and parked registries
+       grow and are read under a lock (a fixed 64-entry table stopped tracking later tasksets), keeping fix 120's
+       exported memo and fix 114's commit-interest marks; SPU ELF and SPURS job descriptors are bounds-checked
+       before anything is copied; csflt / cuflt in NEON with the SPU's truncation and extended range; ordinary
+       lifted programs unwind on stop. ds_guest_setjmp.cpp's stack grows instead of dropping the oldest entry.
+     - Metal: pipeline compiles drain before teardown and a released pipeline is never published by a late
+       compile; samplers indexed by key instead of a linear scan (1M lookups 43 -> 2.6 ms).
+     - mac/test.sh: 30 synthetic regressions (no game files), optionally under ASan / UBSan.
+     - Checked: mac/test.sh 29 of 30 (test_subchannels embeds the SDK's engine suite, whose check "a write between
+       the sampled blocks is noticed by the full hash (0 frames)" fails on main alone since fix 302's 16-frame full
+       hash); the SDK's test_metal_poly_offset 276 / 276 (it needed stubs for fix 134's icons and the report
+       store to link); mac/launcher cargo test 70 / 70. Not checked on this merge: the game itself (2x on the
+       window, MetalFX at 2x, texture packs, long sessions).
+
 150. **Branch dispq-batch, opt-in: the SPU dispatcher takes the rest of a fetched queue line without re-reserving
      (DES_DISPQ_BATCH=1); 1-1 walk 24.7 -> 29.2 real pictures a second with frame skip off (2026-11-12, GTX 1070
      Max-Q laptop, i7-8750H):**
@@ -3933,6 +4038,255 @@ Don't run ps3recomp tools with `-P`/`-I`: they import sibling modules from their
     - In game (play.sh, fullscreen 1280x800, DES_BOSS_RUSH=1 DES_BR_SOULS=2, the test save in a scratch boss rush
       folder): with timer_font.bin the game-font timer "0:00.0 / Souls x2" at the bottom centre; without it the
       text overlay at the top. make_boss_rush.py ran on Linux (2.4 s) and wrote bossrush/timer_font.bin.
+158. **The European disc (BLES-00932) builds and plays (2026-11-19, RTX 3070 PC, Linux via Proton):**
+    - Request: support the user's own EU disc as well as the USA one. Its EBOOT is the same build with regional
+      edits: 99.6% of the 73,295 functions are identical with b/bl offsets masked, at shifted addresses (TOC
+      +0x230, .bss +0x280, the SPURS job images byte for byte 0x2100 further into the file).
+    - setup/region.py: everything that differs per release (title id, EBOOT hashes, SPURS jobs, lift arguments,
+      Redump page, lifted patch). The release is read from PARAM.SFO (the image before extraction, the game
+      folder after), failing that the EBOOT hash; a US setup sees exactly the old values, so nothing rebuilds.
+      tools/iso_extract.py reads the plain-region table length from sector 0 (EU 17856 sectors, US 17632),
+      capped at 32768 so a decrypted ISO is never read whole. The native Linux / macOS steps (mac/setup_steps.py)
+      take the release from the image the same way.
+    - patches/lifted-code-eu.patch is derived, not edited: tools/us2eu_map.py maps every US address to its EU one
+      from both EBOOTs, tools/port_patch_eu.py carries each lifted-code.patch hunk over (anchored on the enclosing
+      function, SPU folders renamed, addresses through the map) and writes only a clean run: 214 hunks (main of
+      2026-11-19), 211 ported, 3 frame skip, 0 warnings. The frame-skip fix (72) is built into the porter, as EU func_000CC920 is rewritten with
+      four limits (0x6D twice, 0x69 twice). The header names the US patch's sha256;
+      `port_patch_eu.py --check` says when it is stale. stubs.cpp accepts the three EU TOC values.
+    - Language: the EU EBOOT reads User.Language (sysutil 0x111), which the runtime takes from PS3_LANG
+      (fr, es, de, it; else English) -- the game's own translations.
+    - Checked in a sandbox (own saves): full setup from the dump, logo, title, new character, opening cinematic
+      and tutorial at 30 fps; a save at ~59 fps with the 60 fps step fix active; PS3_LANG=fr official French;
+      0 TOC errors / exceptions. Again after rebasing on main of 2026-11-19 (save, 59 fps, French). Agent reviews: 202 of 208 hunks identical to the US ones with addresses
+      normalised, the rest the frame-skip rewrite. Not checked: boss rush, the remaster mod, Windows itself,
+      the native Linux (Vulkan) and Android builds, macOS, one folder switched between releases; cellLicenseArea still answers A (EU is E); the
+      DS_PPU_O2_UNITS chunk list is from US profiling.
+
+159. **cellSpursJoinTaskset gives up after 3 s again on Windows / Linux (2026-11-19, RTX 3070 PC, Linux via Proton):**
+    - Fix 305 (PR 53) made spu_taskset_join wait without a limit, so a joined taskset never hands its memory back
+      while a job still writes to it. But shutdown only reaches a task at a lock-line atomic, WAIT_SIGNAL or a
+      yield / poll; a task blocked anywhere else keeps the live count above 0, and the PPU thread would then sit
+      in the join for good -- a hang instead of the old 3 s stall. Logs from this PC (main, 2026-11-11) show the
+      old limit firing ten times in a row on one taskset during save writes, so the case is not theoretical.
+    - spu_taskset_join: back to the 3 s limit by default, returning how many jobs are still alive;
+      cellSpursJoinTaskset logs "N task(s) still running at the join limit (PS3RECOMP_JOIN_WAIT_MS)" when it
+      fires. PS3RECOMP_JOIN_WAIT_MS sets the limit in ms, 0 waits without one. mac/play.sh sets 0, so the Mac keeps
+      fix 305's tested behaviour. Fix 305's wakeups and "still waiting" warnings are unchanged.
+    - Checked (sandbox, US disc, boot -> profile -> tutorial -> inventory / system / options menus): default
+      limit, 164 joins, all completed, same screens as fix 305; PS3RECOMP_JOIN_WAIT_MS=1, the limit fires once
+      with the new log line and the game carries on. Not checked: native Windows, the Mac (play.sh change only).
+
+160. **Arabic translation of the USA release, built from the player's own files (2026-11-20, RTX 3070 PC, Linux via Proton):**
+    - Request: an Arabic translation, asked for by a community member; two native speakers reviewed it (word choices,
+      a meaning-first classical register to match FromSoftware's archaic English, numbers written as words, the
+      copyright line). translations/arabic/install_arabic.py builds everything from game/ and installs it over the
+      NA_ENGLISH files, with the originals kept in game/arabic_backup (--uninstall). The repo holds only our Arabic
+      (ar_text.json: 3,480 menu + 6,470 item strings), tools, OFL fonts and the logo picture.
+    - Text engine (static study of the EBOOT): one glyph per code point, drawn left to right, no shaping, no bidi, no
+      kerning; auto-wrap breaks at any character. So every string is stored pre-shaped (presentation forms U+FE80-FEFC,
+      lam-alef) and in visual order per line, and long FMGs are re-wrapped in logical order to the widest English
+      line of the same FMG, measured with the game's own advances. '#' is an escape, '<?tag?>' tags stay as units.
+    - Fonts: 129 Arabic forms drawn from Noto Sans Arabic into dsfont24 / talkfont24, in the empty bottom of the page
+      and in cells of characters the US text never uses. Joining forms reach the cell edge and overlap by 1 px.
+      Dots get at least 2 px of gap, because menus draw text at about 0.75x and Noto's 1-px gaps merged. 0-9 are
+      redrawn as Arabic-Indic digits in their own cells, so numbers drawn by code (stats, souls, timers) change too.
+    - Layout: MENU/menu.drb Text shapes are right-aligned (SHPR+0x16 bit 0), except FMG 76 labels, whose values are
+      placed elsewhere. The options "HUD" label is a literal ("HUD表示"; the font has no 表示): its shape now reads
+      FMG 70 id 6104, a string we add. Appending to the STR section made the game stall at boot, so the file never
+      grows.
+    - Title: the logo is MENU/menu.tpf "Title" (BC1 1024x1024). Sprite A shows texture 0,0-1024,720 at screen
+      0-1024; sprite B shows texture 0,729-720,985 turned a quarter turn at screen 1024-1280. The game's own
+      animation keeps working. The logo picture is by community member MrSuS60 (made with Gemini). MOVIE/ds_title.pam (the logo forming out of smoke: MPEG-2 1280x720 29.97, 300
+      frames, GOP 18, LPCM) is redrawn from the Arabic logo:
+      - the original's smoke is the English logo's own shape, so it cannot just be swapped;
+      - the frames are encoded with ffmpeg and poured into the original's video PES packets in place;
+      - the video packets left over become 0xBE padding, and the header and audio are unchanged;
+      - the movie player reads the packs in order and does not use the PAMF entry-point map.
+    - Checked (sandbox, US disc, Proton):
+      - title, profiles, tutorial intro subtitles, inventory (short and long descriptions), stats, system menu and
+        options, all in Arabic, right-aligned, with Arabic digits;
+      - install output byte-identical to the tested files, and --uninstall restores the game exactly;
+      - title movie: the recomp's own demuxer (sail_mpegps.c built natively) gives 300 pictures with no errors, the
+        audio is byte-identical, and the sequence parameters match the original.
+    - Not checked: Windows; the title movie in game (Proton has no Media Foundation MPEG-2 decoder, so no movie
+      plays there); NPC talk boxes and blood messages on screen. Still English: pictures with text (NOW LOADING,
+      YOU DIED, area titles), the HUD's L / R hand labels (drawn by code), and the help line's alignment (placed by
+      code).
+    - Later the same day: the HUD's L / R hand labels are 19x19 sprites in menu.tpf "Menu08" ((79,404) and
+      (102,404)), now drawn as يس / يم (make_ar_hud.py; reviewer Dr Cage). The HUD's item and magic names
+      (menu.drb Text shapes 1983 / 1984: boxes that start at their slot and run 280 px right) stay left-aligned;
+      right-aligned, the name ended up far from its slot.
+    - The centre-screen banners (YOU DIED, YOU REVIVED, THE DEMON WAS DESTROYED, YOU REGAINED LOST SOUL, TARGET WAS
+      DESTROYED, BLACK PHANTOM WAS DESTROYED) are pictures: menu.tpf "Menu14"-"Menu18", 1024x128 BC1, one flat colour
+      on black. menu.drb shows Menu15 as two sprites, uv (0,0)-(440,128) YOU DIED and (440,0)-(1024,128) YOU
+      REVIVED; the others whole. make_ar_banners.py draws the reviewers' wording (Zack) in Noto Naskh Arabic in each
+      banner's colour, centred on the English and on its baseline, one size for all (the alef as tall as the
+      capitals), narrowed when too wide. "Tutorial" (area name, menu 200800) is now المرحلة التعليمية. Checked:
+      installed through translations.py on a sandbox copy, the banners decoded from the installed menu.tpf, the
+      area name on the HUD in a Proton run, `apply en` restoring the textures; every banner drawn by the game
+      (Proton sandbox, a test-only hook calling the SetTextEffect function, lua binding 0x43E4E0 -> 0x722170, with
+      types 1-7: 1 demon destroyed, 2 you died, 3 revived, 4 lost soul, 5 target destroyed, 6 phantom died (the YOU
+      DIED picture), 7 black phantom destroyed; the hook was not kept).
+
+161. **The mouse cursor hides during play when it is not moving (2026-11-20, RTX 3070 PC, Linux via Proton):**
+    - Request (a player): hide the mouse during normal gameplay. The cursor was already hidden while the mouse is
+      captured for the camera (fix 78), but playing on a pad, or before the first click, the arrow sat over the
+      picture.
+    - rsx_null_backend.c (the game's window): a 250 ms window timer hides the cursor over the game after
+      DES_CURSOR_IDLE_MS (default 2000; 0 = never) without moving, while the mouse is not captured, no game menu is
+      open (cellPad.c ps3_host_menu_open: the menu-mouse gate of fix 89) and the game window is in front. Any real
+      mouse movement shows it again (WM_MOUSEMOVE with a new position), and so does a menu opening, since menus use
+      the pointer (fix 93). WM_SETCURSOR keeps it hidden while idle, as it already did while captured.
+    - Checked (sandbox, US disc, Proton): build, then boot -> profile -> tutorial -> inventory / system / options
+      menus, same screens as before. Not checked: the cursor itself (the sandbox has no real mouse or screen to look
+      at), native Windows, and the native Linux / macOS builds (their own SDL / Cocoa windows, unchanged).
+
+162. **A Language setting in the launchers, for the European disc's languages and custom translations (2026-11-20, RTX 3070 PC, Linux):**
+    - translations/translations.py is the one place that knows the languages: `list --game <folder>` gives JSON
+      (the disc, the translation installed, and the choices: English; on the European disc French, German, Spanish
+      and Italian, which only set PS3_LANG; every translations/<name>/ with a translation.json for this disc), and
+      `apply <id> --game <folder>` installs or removes translation files so the folder matches (one translation at a
+      time; the originals come back on removal). A new translation is a folder with translation.json and an
+      installer taking --game / --uninstall.
+    - Windows launcher (launcher.cpp) and native Linux launcher (linux/native/launcher.py): a Language dropdown
+      (saved as language=<id>), filled from `list` in the background for the game folder Play uses (boss rush:
+      game). On Play, and with --play, `apply` runs first when the choice needs files installed or removed, with its
+      progress in the status line and Play disabled; the game starts only if it succeeds. The choice's env
+      (PS3_LANG) is added before Extra settings, which still win. Without Python or the script the list is English
+      only and play is never blocked.
+    - Checked: translations.py on sandbox copies (list on the US and European folders; apply ar, then apply en
+      restoring the game byte for byte; Arabic refused on the European disc); the Windows launcher compiled with
+      clang-cl + xwin (/W4, no new warnings) and its JSON parser tested on the real output; the Linux launcher's
+      helpers tested headless. Not checked: either window opened (no Windows or display here), a real install from
+      a launcher, the macOS launcher (not changed; it can call the same script).
+
+163. **Xbox controller button icons on Windows (2026-11-20, RTX 3070 PC, Linux, user request):**
+    - tools/kbm_icons.py --xbox (and with no folder arguments, as build.py and the launcher call it, both sets)
+      draws the same three atlases fix 91 does (DSFont24_1000, Menu00, Menu08) as the Xbox pad: Y X B A in their
+      colours on round buttons for triangle / square / circle / cross, LB RB LT RT for L1 R1 L2 R2, LS / RS for
+      L3 / R3, View / Menu for SELECT / START; the d-pad and stick pictures stay the game's. Into
+      textures\xbox\<KEY>_xbox_<name>.png with their own version.txt (XBOX_VERSION); no keys.txt, they do not
+      depend on the bindings. setup/build.py makes them after a build; the launcher's --if-stale run before Play
+      makes them when missing.
+    - rsx_tex_pack.c scans <dir>\xbox after kbm\ under its own salt; texpack_icon_set() says which set to draw:
+      keyboard / mouse while it is what was used last (fix 91 unchanged), else Xbox when there are Xbox files, the
+      pad is what was used last (also with LD_TEX_KBM=0: a keyboard player keeps the PS3 art) and
+      the pad is an Xbox-style pad, else the game's own. rsx_live_draw.c keeps both replacement indices per
+      cached texture (kbm_idx, xbox_idx) and switches the bound texture when the wanted set changes.
+    - ps3_host_pad_is_xbox (cellPad.c, XInput builds): every XInput pad has the Xbox layout, but DS4Windows and
+      Steam Input show a DualShock as one, so while a Sony game controller (HID vendor 054C, usage game pad /
+      joystick) is on the raw input device list the PS3 icons stay. Checked every 2 s; logs "[pad] ... button
+      icons" when it changes. Native Linux / macOS (SDL) builds: no Xbox icons yet (stubs).
+    - LD_TEX_PAD=ps3 never shows them, LD_TEX_PAD=xbox always for the pad; LD_TEX_XBOX_DIR=<folder> instead of
+      textures\xbox.
+    - With the Arabic translation installed Menu08 has another KEY (the HUD's L / R are redrawn), so its Xbox
+      (and keyboard) atlas does not apply there; the other two do.
+    - Checked: ps3recomp-local.patch regenerated and applied to a clean ps3recomp checkout (files identical);
+      Windows build (clang-cl + xwin); sandbox runs under Proton with LD_TEX_PAD=xbox and a scripted
+      pad on the USA disc: all three atlases load, the help line shows A / B / X, the menu tabs LT / RT, the HUD
+      slots LB / RB / X. One of four runs stalled at boot (frame 390; the next run of the same build was fine).
+      Not checked: a real Xbox pad or DualShock on Windows (the Sony detection has never run on a real PC).
+
+164. **Easy mode: attacks that hit the player take half the HP (F7 / DES_EASY=1; 2026-11-21, US and EU discs):**
+    - Found in the lifted US code (BLUS-30443, the tested EBOOT): HP is chr+0x3C4, max +0x3C8 (fix 44).
+      func_0026FAA8 = SetHp(chr, hp): clamps to 0..max; HP 0 with the dead-mode bit 0x10 of chr+0x310 set
+      (SetDeadMode, god mode) stays 1. func_0026FB20 = AddHp(chr, delta): the same clamp; a negative delta does
+      nothing while bit 0x4 of chr+0x310 is set or the character's vtable+0x1E0 check says so. Its callers are the
+      script / event command interpreter (func_00302008), not combat.
+    - func_00280DC8(chr r3, attacker r4, damage r5, .., r7 byte) applies a hit: HP damage is the int at
+      damage+0x14C (0x00280E64 lwz r0,0x14C(r28); r31 = -damage, HP + r31 clamped 0..max, the 0x10 rule). The
+      same function does the stamina damage (floor -50), adds the damage to the flinch counter chr+0x2F4 and
+      compares it with max HP for the big-hit reaction, each reading +0x14C again. One caller (func_0028B1D8).
+      Fire attacks come through here too.
+    - PORT PATCH (lifted-code.patch): right after that load, des_easy_damage(chr, damage) (ppu_recomp_011.cpp)
+      returns DES_EASY_DAMAGE percent (1..99, default 50; rounded half up, at least 1) when chr is the player and
+      Easy mode is on, else the damage unchanged. Only the HP subtraction sees it: stamina, flinch / stagger and
+      hit reactions still use the full damage, and a hit that kills at half damage still kills (the game decides).
+      The two declarations sit in ppu_recomp_023.cpp above func_00280DC8, so ppu_recomp.h is unchanged and only
+      ppu_recomp_011 / 023 recompile.
+    - The player: func_0001B8D0's god-mode block also keeps g_des_player_chr (the same func_004142A8(obj, 10000)
+      lookup) while Easy mode or god mode is on, else 0. F7 (VK 0x76) toggles Easy mode (ps3_host_hotkey,
+      Windows only like F9: off Windows the hotkeys are stubs), DES_EASY=1 starts with it on, the title shows
+      [EASY MODE - F7]. With god mode also on, god mode wins (HP refilled every step).
+    - Left alone on purpose: fall damage (func_002816D0: int(factor * max HP), already low in this game), and
+      max HP changes such as human -> soul form (func_002802E0, 659 -> 329 after a death), which are not damage.
+      Lava and poison / plague were not looked at.
+    - Launchers: "Easy mode at start (F7)" (Windows; easy_mode in launcher.ini, DES_EASY=1), "Easy mode"
+      (macOS native launcher), "Easy mode: ..." (linux/native/launcher.py); linux/native/play.sh passes it on.
+      Windows Controls window: F7 is a fixed key now (refused like F8 / F9); an action bound to F7 before loses
+      that key when the launcher loads. PLAY.bat, README, MACOS.md, LINUX_NATIVE.md list the switches.
+    - EU (BLES-00932, the tested EBOOT): lifted-code-eu.patch regenerated with tools/port_patch_eu.py (fresh EU
+      lift, US->EU map): 216 hunks, 213 ported + the 3 of fix 72, 0 rejected, 0 warnings. The hit function, SetHp
+      and AddHp are identical code in EU (EU func_00281C70 / 00270950 / 002709C8; same +0x3C4 / +0x14C).
+    - Checked: both patches apply to a fresh lift and as an update over the previous ones (the US one also over
+      a build of the earlier easy-mode branch); against the previous EU patch the EU tree differs only by the Easy
+      mode edits; ppu_recomp_011 / 023 compile for both releases (clang++ -std=c++20, Linux) and link by C name.
+      Played (user, Windows, US disc, with an earlier build of the same hook): enemy hits and fire attacks
+      halved ("17 -> 9", "135 -> 68"; F7 off: the full 135). Not checked: the EU disc in game, Windows / macOS
+      compiles of the launchers.
+165. **OmniRoll: locked-on rolls follow the stick (DES_OMNIROLL=1; the "Omnidirectional Roll" mod, built in; 2026-11-21):**
+    - The mod: "Demon's Souls: Omnidirectional Roll" 1.4.1 by hamzafallahi (Nexus Mods, Demon's Souls mod 192;
+      https://github.com/hamzafallahi/DeS-OmniRoll; MIT, notice in docs/third_party/DeS-OmniRoll-LICENSE.txt).
+      Locked on, rolls go where the stick points instead of one of 4 directions (back half: the back roll aimed
+      along the stick); unlocked, diagonal rolls no longer go to the mirrored diagonal (a vanilla bug, mostly on
+      keyboard). It is an RPCS3 code patch: branches from the roll code into a code cave (184 words in a function
+      nothing calls, US 0x21F678 / EU 0x220500) plus a telemetry block. A recompiled game runs host code, so
+      patching guest memory does nothing, and patching the EBOOT before the lift would need the lifter to take
+      jumps into the middle of a dead function, change the EBOOT hashes SETUP checks and need a relift to turn it
+      off. So its code is rebuilt in C, as a PORT PATCH, switchable at run time.
+    - The game side (US; EU from the address map, every one equal to the mod's own EU address): the roll decision
+      func_0030E750 (EU 0x30F528; r14 = PadManipulator, r15 = character controller, r30 = its constant pool, the
+      pad device at sp+0x78) raises one of the PadManipulator's direction flags +0x93..+0x96 at 0x30EC00 (0x95),
+      loc_0030F2C4 (0x96), loc_0030F2FC (0x93), loc_0030F394 (0x94), each li r0,1 / stb +0x158 / stb +flag / b
+      loc_0030EA80. The PadManipulator update func_003103F8 (EU 0x3111D0) calls it at 0x310A60 with f1 = dt,
+      r5 = ctrl. The raw stick: func_001C3000(out, pad, 0x11, 0x10) (EU 0x1C3E88), the same call the game's own
+      x / y wrappers func_001B6960 / 001B6998 make; atan2f func_0094F928 (EU 0x9513A0). The port's earlier edits
+      touch none of these functions.
+    - PORT PATCH (lifted-code.patch, ppu_recomp_026.cpp only): des_omniroll(ctx, flag) at the four flag stores
+      returns the flag to raise; des_omniroll_hold(dt, ctrl) after the call in func_003103F8. They are the mod's
+      v1.4 code step by step: locked on (ctrl+0x139 == 0) and the stick outside the game's roll deadzone
+      (*(*(r30 - 0x7E50))): a = atan2f(x, y), ref = atan2f(px - tx, pz - tz) (PlayerIns+0x110 / +0x118; the
+      current yaw if the target is within 0.01), |a| > pi/2 -> back roll with a -/+ pi, yaw = ref + a wrapped
+      to +-pi, written to [ctrl+0x10]+4 and held for 0.3 s of the game's frame time; unlocked with
+      |PadManipulator+0x60 (x, z)|^2 > 0.25: yaw = atan2f(-x, -z), forward roll, the same hold; else the
+      game's flag. The stick read and atan2f calls run on the saved context and an own 0x80-byte guest frame,
+      as in the mod, and every register is restored. The telemetry block is left out (DES_OMNIROLL_LOG=1 prints
+      each changed roll instead). Off unless DES_OMNIROLL=1.
+    - Checked against the mod itself: a test runs the mod's own US listing (patches/DeS_OmniRoll_US_BLUS30443.yml,
+      interpreted from its disassembly comments, float32 rounding per op) and the helper as compiled into
+      ppu_recomp_026.cpp on the same mock memory, stick and atan2f: 3078 scenarios (random, plus axes, diagonals,
+      +-90 / 180 deg, the deadzone and 0.25 borders, a target on the player, wraps past +-pi, 30 / 50 / 60 fps
+      dt), the raised flag, the yaw bits and the hold over 22-24 frames: all equal; 2701 of them redirected;
+      registers unchanged in all. Mutations of the helper (wrong back-roll sign, half-speed hold, swapped
+      atan2f arguments, a 0.24 move threshold) are caught. The mod's US and EU listings are identical apart
+      from the addresses.
+    - lifted-code-eu.patch regenerated with tools/port_patch_eu.py: 220 hunks, 217 ported + the 3 of fix 72,
+      0 rejected, 0 warnings; the hooks land in EU func_0030F528 / func_003111D0 and call func_001C3E88 /
+      func_009513A0, the mod's EU addresses. Both patches apply fresh and as an update; against upstream the
+      EU tree differs only in ppu_recomp_026.cpp; that unit compiles for both releases (clang++ -std=c++20
+      -Wall). ppu_recomp.h is unchanged: only ppu_recomp_026 recompiles.
+    - Launchers: "Locked-on rolls follow the stick (OmniRoll mod)" (Windows and macOS native; omniroll in launcher.ini,
+      DES_OMNIROLL=1), linux/native/launcher.py the same; linux/native/play.sh passes it on. README (Mods,
+      credits), PLAY.bat, MACOS.md, LINUX_NATIVE.md list it.
+    - Not checked: a build and a run in the game (the sandbox has no game data), the 60 fps modes in game (the
+      hold counts the game's own frame time, which the roll animation uses too), keyboard and mouse vs pad,
+      Windows / macOS compiles of the launchers. The mod's author tested EU in RPCS3; its US file is marked new.
+    - Launchers (2026-11-22, with PR 55): Easy mode and OmniRoll sit together in a "QoL Fixes (these change the
+      original game)" group (Windows group box, Linux frame, macOS section), apart from the port's own settings,
+      since both change how the original game plays. Same ini keys and switches.
+
+209. **Native Linux / macOS: Storm King beach missing rocks -- fix 64 again, in the draw engine (2026-11-16, user report
+    after a full boss rush on the Steam Deck: "missing level geometry in the storm king fight")**
+    - rsx_draw_engine.c (Vulkan and Metal) queued a draw's DRAW_ARRAYS / DRAW_INDEX_ARRAY packets in
+      dc.arr / dc.idx[ENG_MAX_BATCHES = 256] and dropped the rest silently: every draw over 65,536 vertices or
+      indices lost its tail, as the D3D12 renderer did before fix 64. ENG_MAX_BATCHES 16384 (4M per draw,
+      the same as DC_MAX_BATCHES); everything downstream loops over the counts and grows its buffers.
+    - dc_reset logs the first draw over 256 packets and any over the new limit, once each.
+    - Checked (Steam Deck, linux-native build, play.sh defaults, test save, DES_WARP_AT=140:3,3,995 = the Storm King
+      archstone, god mode): the old build has the rock ridge along the left shore missing; the new one draws it,
+      and logs "a draw with 523 packets". 59.9 fps, no frame over 27 ms in the 50 s window. On main: spliced
+      against main's own runtime patch and compiled; not run on macOS.
 
 ### Where it stands (2026-10-27)
 New game -> Create Profile -> tutorial loads, the opening cutscene plays and gameplay renders the corridor
