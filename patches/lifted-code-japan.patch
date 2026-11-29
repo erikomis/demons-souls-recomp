@@ -460,7 +460,7 @@ diff -ruN a/recompiled/ppu_recomp_011.cpp b/recompiled/ppu_recomp_011.cpp
 +     * turns the mouse into menu controls. func_00720F80 reads menuMan without a null check, hence the guard; it runs
 +     * with the stack pointer moved below this function's red zone, the registers restored after. */
 +    { uint32_t mask = 0;
-+      if (vm_read32(0x01B87BCC)) {   /* Asia: menuMan 0x01B97E4C = [[TOC-0x72F4]-0x8000] as func_007349E0 loads it */
++      if (vm_read32(0x01B87B9C)) {   /* Asia: menuMan 0x01B97E4C = [[TOC-0x72F4]-0x8000] as func_007349E0 loads it */
 +          ppu_context save = *ctx;
 +          ctx->gpr[1] -= 0x400; ctx->lr = 0x00019948;
 +          func_007311F0(ctx); DRAIN_TRAMPOLINE(ctx);
@@ -477,7 +477,7 @@ diff -ruN a/recompiled/ppu_recomp_011.cpp b/recompiled/ppu_recomp_011.cpp
 +     * same choice, same LD_TEX_KBM) and back for the pad -- only while all 19 units (with the terminator) still
 +     * read the original or what was written last (another language or a reload is left alone). */
 +    { static uint32_t ps_mm, ps_fmg, ps_str, ps_retry; static int ps_shown = -1;
-+      const uint32_t mm = vm_read32(0x01B85090);   /* Asia: MSG MAN 0x01B95310 = [[TOC-0x75D4]-0x8000] (getFmg func_005D1B30) */
++      const uint32_t mm = vm_read32(0x01B85060);   /* Asia: MSG MAN 0x01B95310 = [[TOC-0x75D4]-0x8000] (getFmg func_005D1B30) */
 +      const uint32_t fmg = mm ? vm_read32(mm + 4 + 77 * 4) : 0;
 +      /* found again when the FMG changes, and while not found every 64 steps: the loader stores the FMG pointer
 +       * before it copies the file and makes +0x14 absolute, so only a table inside the FMG (size at +4) counts */

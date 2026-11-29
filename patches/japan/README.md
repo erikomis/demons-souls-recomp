@@ -13,8 +13,11 @@ patch (patches/lifted-code-asia.patch) carried over in one automatic pass, with 
    -o funcs.json` (this folder's funcs.json)
 4. `tools/port_patch_region.py patches/lifted-code-asia.patch <Japan port> asia2japan.json --us-port <Asia
    patched port> -o auto.patch --partial --skip-generic --keep-comments --funcs patches/japan/funcs.json
-   --addr 01A01CA8=019F1A40 01A110F4=01A00E8C 01A20814=01A105AC 0190A710=018FA70C`
-   (the three TOC bases and the game-step float). `--skip-generic`: the frame-skip hunks (fix 72) are already
+   --addr 01A01CA8=019F1A40 01A110F4=01A00E8C 01A20814=01A105AC 0190A710=018FA70C 01B95310=01B85060
+   01B97E4C=01B87B9C`
+   (the three TOC bases, the game-step float, and two bss globals the map puts 0x30 too high: the message
+   manager of fix 92, [[TOC-0x75D4]-0x8000] as getFmg func_005CDE70 loads it, and menuMan of fix 89,
+   [[TOC-0x72F4]-0x8000]; check any new bss address the same way, from the code that loads it). `--skip-generic`: the frame-skip hunks (fix 72) are already
    the Asia edit, so they port like the others; `--keep-comments`: address names inside comments stay as the
    Asia patch wrote them (they name Asia / US code), the code tokens are all mapped. Expect 226 of 226 hunks,
    no rejects, no warnings.
