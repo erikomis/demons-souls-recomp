@@ -130,6 +130,11 @@ set "PAD_SCRIPT="
 rem Sound: threads start in PS3 priority order. Without it the audio notify queue (created by a
 rem higher-priority thread) is read before it exists and the game stays silent (NOTES fix 29).
 set "PS3_PRIO_START=1"
+rem Power saving (the launcher's "Power saving (laptops)", GitHub issue #59): the SPU command dispatcher sleeps
+rem whenever its queue is empty instead of keeping a core busy (adaptive by default: it spins only while busy).
+rem Cooler and quieter on a laptop, up to ~6 percent fewer frames in the heaviest areas. SPU_DISPQ_WAIT set by
+rem hand wins (0 = always spin, 1 = always sleep, 2 = adaptive).
+if "%DES_POWER_SAVE%"=="1" if not defined SPU_DISPQ_WAIT set "SPU_DISPQ_WAIT=1"
 rem Even frame pacing (fix 37): when the game falls behind it renders two frames back to back;
 rem this spaces their presents out instead of showing them a millisecond apart (judder).
 set "LD_PRESENT_PACE=0.85"

@@ -33771,7 +33771,7 @@ index 4b7df8c5..e74674e3 100644
  
  #endif /* PS3_LOG_H */
 diff --git a/runtime/spu/spu_channels.c b/runtime/spu/spu_channels.c
-index 5fc50208..b2cb61eb 100644
+index 5fc50208..b3d95458 100644
 --- a/runtime/spu/spu_channels.c
 +++ b/runtime/spu/spu_channels.c
 @@ -57,6 +57,9 @@ static uint64_t spu_host_ns(void)
@@ -34802,7 +34802,7 @@ index 5fc50208..b2cb61eb 100644
      WakeAllConditionVariable((CONDITION_VARIABLE*)&ctx->ch_wait_cv);
  }
  
-@@ -1217,6 +1649,332 @@ static void spu_ch_wait(spu_context* ctx, uint32_t channel, const char* op)
+@@ -1217,6 +1649,360 @@ static void spu_ch_wait(spu_context* ctx, uint32_t channel, const char* op)
      ctx->status = SPU_STATUS_RUNNING;
  }
  
@@ -35036,14 +35036,23 @@ index 5fc50208..b2cb61eb 100644
 + * holder, skipped the wake: up to one re-poll late.) A-B-A of a queue cursor within one wait
 + * cannot happen (the queue would have to wrap while nobody pops it). The 1 ms re-poll and the cap
 + * are fix 144's (SPU_LR_WAIT_POLL_MS / _MAX_MS).
-+ * SPU_DISPQ_WAIT=1 on, =0 off; unset = on only when fix 132's hot cores are not reserved (fewer
-+ * than 8 physical cores, or DES_DISPQ_NATIVE=0, under which the dispatcher never claims its core):
-+ * with its own core the dispatcher's spin takes nothing from anyone, and the
-+ * wake latency would be paid for nothing. SPU_DISPQ_SPIN_US (default 200) spin before sleeping, so
++ * SPU_DISPQ_WAIT=1 on, =0 off, =2 adaptive; unset = on when fix 132's hot cores are not reserved
++ * (fewer than 8 physical cores, or DES_DISPQ_NATIVE=0, under which the dispatcher never claims its
++ * core), adaptive when they are. Adaptive (GitHub issue #59): with its own core the dispatcher's spin
++ * takes nothing from other threads, and sleeping costs wake latency in a busy scene (Latria uncapped
++ * on a 5800X under Proton: 63.7 -> 59.3 fps with it always on) -- but it is still a core at 100% for
++ * the whole run, the title screen included (1.7 cores there instead of 0.7), which on a laptop with
++ * boost is heat. So it spins only while it is busy: per 200 ms window, the share of time it spent
++ * waiting on an empty queue; above 85% it sleeps (spin SPU_DISPQ_SPIN_US, then wait), below 70%
++ * it spins until work comes, never sleeping (the gap between the two keeps it from flapping). SPU_DISPQ_SPIN_US (default 200) spin before sleeping, so
 + * gaps inside HighGraphics' bursts never sleep. Stats: SPU_LR_WAIT_STATS=1 ("dispq img1" line).
 + * ===========================================================================*/
-+static volatile int s_dqw_state;               /* 0 = not decided, 1 = off, 2 = on, 3 = being decided */
++static volatile int s_dqw_state;               /* 0 = not decided, 1 = off, 2 = on, 3 = being decided,
++                                                * 4 = adaptive */
 +static uint64_t s_dqw_spin_ns;
++/* adaptive: the dispatcher is one thread, so plain statics */
++static uint64_t s_dqa_win_t0, s_dqa_win_wait;
++static int s_dqa_sleep;                        /* 1 = idle: sleep after the spin; 0 = busy: spin only */
 +
 +static SPU_NOINLINE_COLD void spu_dqw_cfg(void)
 +{
@@ -35053,18 +35062,18 @@ index 5fc50208..b2cb61eb 100644
 +    const char* nat = getenv("DES_DISPQ_NATIVE");
 +    const int hot = ps3_hot_cores_reserved() && !(nat && nat[0] == '0');
 +#ifdef _WIN32
-+    const int on = e ? e[0] == '1' : !hot;
++    const int on = e ? (e[0] == '1' ? 1 : e[0] == '2' ? 2 : 0) : !hot ? 1 : 2;
 +#else
-+    const int on = e && e[0] == '1';   /* measured on Windows only: opt-in elsewhere */
++    const int on = e ? (e[0] == '1' ? 1 : e[0] == '2' ? 2 : 0) : 0;   /* measured on Windows only: opt-in elsewhere */
 +#endif
 +    e = getenv("SPU_DISPQ_SPIN_US");
 +    int us = e ? atoi(e) : 200;
 +    if (us < 0) us = 0;
 +    if ((uint64_t)us * 1000u > s_lrw_max_ns) us = (int)(s_lrw_max_ns / 1000u);
 +    s_dqw_spin_ns = (uint64_t)us * 1000u;
-+    fprintf(stderr, "[dispq-wait] fix 145 %s: spin %d us (%s)\n", on ? "on" : "off", us,
++    fprintf(stderr, "[dispq-wait] fix 145 %s: spin %d us (%s)\n", on == 2 ? "adaptive" : on ? "on" : "off", us,
 +            getenv("SPU_DISPQ_WAIT") ? "SPU_DISPQ_WAIT" : hot ? "hot cores reserved" : "no hot cores / not Windows");
-+    __atomic_store_n(&s_dqw_state, on ? 2 : 1, __ATOMIC_RELEASE);
++    __atomic_store_n(&s_dqw_state, on == 2 ? 4 : on ? 2 : 1, __ATOMIC_RELEASE);
 +}
 +
 +static inline int spu_dqw_done(spu_context* ctx)
@@ -35089,15 +35098,17 @@ index 5fc50208..b2cb61eb 100644
 +        }
 +        while ((st = __atomic_load_n(&s_dqw_state, __ATOMIC_ACQUIRE)) == 0 || st == 3) YieldProcessor();
 +    }
-+    if (st == 2 && !yz_lockstep_enabled() && ctx->event_mask == 0x400u && ctx->resv_valid && vm_base &&
++    if ((st == 2 || st == 4) && !yz_lockstep_enabled() && ctx->event_mask == 0x400u && ctx->resv_valid && vm_base &&
 +        ctx->resv_ea && !spu_dqw_done(ctx)) {
 +        const uint64_t t0 = spu_host_ns();
 +        const uint64_t ft_t0 = PS3_FT_ON() ? ps3_ft_now() : 0;
 +        int how = 0;
++        /* adaptive and busy: spin until work comes, as with the wait off (no wake latency) */
++        const int spin_only = st == 4 && !s_dqa_sleep;
 +        for (;;) {   /* spin */
 +            for (int k = 0; k < 16; k++) YieldProcessor();
 +            if (spu_dqw_done(ctx)) break;
-+            if (spu_host_ns() - t0 >= s_dqw_spin_ns) { how = -1; break; }
++            if (!spin_only && spu_host_ns() - t0 >= s_dqw_spin_ns) { how = -1; break; }
 +        }
 +        int64_t lat = -1;
 +        if (how < 0) {   /* sleep */
@@ -35128,6 +35139,23 @@ index 5fc50208..b2cb61eb 100644
 +                ps3_ft_span(PS3_FT_SPU_WAIT, ctx->spu_id, SPU_RdEventStat, ctx->pc & SPU_LS_MASK, ft_t0, ft_t1);
 +        }
 +        if (s_lrw_stats) spu_lrw_note(4, how < 0 ? 3 : how, spu_host_ns() - t0, lat);
++        if (st == 4) {   /* adaptive: this window's waiting share decides how the next waits go */
++            const uint64_t now = spu_host_ns();
++            if (!s_dqa_win_t0) s_dqa_win_t0 = t0;
++            s_dqa_win_wait += now - t0;
++            const uint64_t win = now - s_dqa_win_t0;
++            if (win >= 200000000ull) {
++                const uint64_t pct = s_dqa_win_wait * 100u / win;
++                const int was = s_dqa_sleep;
++                if (!s_dqa_sleep && pct > 85) s_dqa_sleep = 1;
++                else if (s_dqa_sleep && pct < 70) s_dqa_sleep = 0;
++                if (s_lrw_stats && was != s_dqa_sleep)
++                    fprintf(stderr, "[dispq-wait] adaptive: %s (waiting %llu%% of the last %llu ms)\n",
++                            s_dqa_sleep ? "idle, sleeps" : "busy, spins", (unsigned long long)pct,
++                            (unsigned long long)(win / 1000000u));
++                s_dqa_win_t0 = now; s_dqa_win_wait = 0;
++            }
++        }
 +    }
 +    return spu_rdch(ctx, SPU_RdEventStat);   /* unchanged: the guest reads what it read before */
 +}
@@ -35135,7 +35163,7 @@ index 5fc50208..b2cb61eb 100644
  /* ===========================================================================
   * Channel read (returns value in the preferred word slot)
   * ===========================================================================*/
-@@ -1234,6 +1992,40 @@ u128 spu_rdch(spu_context* ctx, uint32_t channel)
+@@ -1234,6 +2020,40 @@ u128 spu_rdch(spu_context* ctx, uint32_t channel)
       * raise above), but only block it when the SPU has actually enabled events
       * (event_mask != 0) -- a masked-off read must return 0 immediately, not
       * park forever. RdInMbox/RdSigNotify park on their PPU producers. */
@@ -35176,7 +35204,7 @@ index 5fc50208..b2cb61eb 100644
      if (channel == SPU_RdInMbox || channel == SPU_RdSigNotify1 || channel == SPU_RdSigNotify2)
          spu_ch_wait(ctx, channel, "rdch");
      else if (channel == SPU_RdEventStat && ctx->event_mask != 0)
-@@ -1298,7 +2090,21 @@ u128 spu_rdch(spu_context* ctx, uint32_t channel)
+@@ -1298,7 +2118,21 @@ u128 spu_rdch(spu_context* ctx, uint32_t channel)
          break;
      }
      case SPU_RdEventMask:   v = ctx->event_mask;                        break;
@@ -35199,7 +35227,7 @@ index 5fc50208..b2cb61eb 100644
      /* CBEA 9.8: numeric bit 0 is interrupt-enable, independent of run status.
       * This runtime models nonisolated SPUs, so the isolation bit stays clear. */
      case SPU_RdMachStat:    v = ctx->int_enable & 1u; break;
-@@ -1887,14 +2693,35 @@ static int spu_ovl_ea_known(uint32_t ea)
+@@ -1887,14 +2721,35 @@ static int spu_ovl_ea_known(uint32_t ea)
      return 1;   /* full (cannot happen): never filter */
  }
  
@@ -35236,7 +35264,7 @@ index 5fc50208..b2cb61eb 100644
      }
  }
  
-@@ -2067,11 +2894,13 @@ static int spu_taskset_resident_image(const spu_context* ctx)
+@@ -2067,11 +2922,13 @@ static int spu_taskset_resident_image(const spu_context* ctx)
  void spu_overlay_register_sig(const uint8_t sig[16], int image_id)
  {
      if (s_ovl_src_count < SPU_OVL_SRC_MAX) {
@@ -35251,7 +35279,7 @@ index 5fc50208..b2cb61eb 100644
      }
  }
  
-@@ -2083,13 +2912,14 @@ void spu_overlay_register_sig(const uint8_t sig[16], int image_id)
+@@ -2083,13 +2940,14 @@ void spu_overlay_register_sig(const uint8_t sig[16], int image_id)
   * keeps in its own data can be lifted. A body larger than one DMA arrives as
   * consecutive GETs (contiguous EA and LS); those are appended to the same
   * file. One file per source EA: ovl_<ea>.bin. */
@@ -35270,7 +35298,7 @@ index 5fc50208..b2cb61eb 100644
      static uint32_t s_seen[256]; static unsigned s_n;
      static SPU_TLS uint32_t t_src, t_next_ea, t_next_lsa;
      FILE* f = NULL; char path[512];
-@@ -2115,7 +2945,9 @@ static void spu_ovl_dump(spu_context* ctx, uint32_t ea, uint32_t lsa, const uint
+@@ -2115,7 +2973,9 @@ static void spu_ovl_dump(spu_context* ctx, uint32_t ea, uint32_t lsa, const uint
  void spu_lockguard_check(spu_context* ctx, uint32_t ea, const uint8_t* src, uint32_t size, const char* what)
  {
      static int64_t s_g = -2;
@@ -35281,7 +35309,7 @@ index 5fc50208..b2cb61eb 100644
      if (s_g < 0 || !vm_base) return;
      uint32_t g = (uint32_t)s_g;
      if (g < ea || g + 4 > ea + size) return;
-@@ -2148,6 +2980,7 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
+@@ -2148,6 +3008,7 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
          }
      }
      int nsrc = __atomic_load_n(&s_ovl_src_count, __ATOMIC_ACQUIRE);
@@ -35289,7 +35317,7 @@ index 5fc50208..b2cb61eb 100644
      if (size < 512 && !spu_ovl_ea_known(ea)) return;
      for (int i = 0; i < nsrc; i++) {
          const spu_ovl_src* o = &s_ovl_src[i];
-@@ -2275,9 +3108,8 @@ void spu_spurs_taskset_syscall(spu_context* ctx)   /* non-static: also called by
+@@ -2275,9 +3136,8 @@ void spu_spurs_taskset_syscall(spu_context* ctx)   /* non-static: also called by
       * the real task entry -- so image 22 cannot halt on the first one. But a task
       * that has since done work and calls EXIT again means it: returning there makes
       * it re-enter and spin (observed: 6x num=0 from link 0x26E18 once the task is
@@ -35301,7 +35329,7 @@ index 5fc50208..b2cb61eb 100644
      if (num == 0 && ctx->image_id == 22 && !getenv("YDKJ_CRI_EXIT_HALT")) {
          if (s_exit_seen++ == 0) { ctx->gpr[3]._u32[0] = 0; return; }   /* bootstrap */
          { static int _n = 0; if (PS3_LOG_FIRST(_n, 8))
-@@ -2372,6 +3204,28 @@ void spu_spurs_taskset_syscall(spu_context* ctx)   /* non-static: also called by
+@@ -2372,6 +3232,28 @@ void spu_spurs_taskset_syscall(spu_context* ctx)   /* non-static: also called by
          ctx->gpr[3]._u32[0] = 0;
          return;
      }
@@ -35330,7 +35358,7 @@ index 5fc50208..b2cb61eb 100644
      /* EXIT(0, cri bootstrap)/YIELD(1)/POLL(3)/RECV_WKL_FLAG(4):
       * report success and resume (return -> lifted caller continues at its link). */
      ctx->gpr[3]._u32[0] = 0;
-@@ -3316,4 +4170,15 @@ void spu_trace_rt(spu_context* ctx, uint32_t rt)
+@@ -3316,4 +4198,15 @@ void spu_trace_rt(spu_context* ctx, uint32_t rt)
  
  #ifdef __cplusplus
  }

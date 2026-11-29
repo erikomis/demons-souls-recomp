@@ -81,6 +81,7 @@ struct Settings {
     bool skip_intro = false;  // DES_SKIP_INTRO: straight to PRESS START
     bool omniroll = false;    // DES_OMNIROLL: locked-on rolls follow the stick (the OmniRoll mod, NOTES fix 165)
     bool mana = false;        // DES_MANA_REGEN: the player gets MP back over time (QoL Fixes)
+    bool power_save = false;  // DES_POWER_SAVE: laptops; PLAY.bat makes it SPU_DISPQ_WAIT=1 (an idle thread sleeps)
     bool vrr = false;         // DES_VRR: a G-Sync / FreeSync screen (vsync off may tear, 60 fps vsync off)
     int br_souls = 2;         // DES_BR_SOULS: boss rush souls multiplier (BR_SOULS_CHOICES); 2x unless chosen
     bool gpu_warm = false;    // LD_GPU_WARM=2: GPU power smoothing (NOTES fix 203); other levels by hand
@@ -199,6 +200,7 @@ static void load_settings() {
     s.skip_intro = ini_int(L"skip_intro", s.skip_intro) != 0;
     s.omniroll = ini_int(L"omniroll", s.omniroll) != 0;
     s.mana = ini_int(L"mana_regen", s.mana) != 0;
+    s.power_save = ini_int(L"power_save", s.power_save) != 0;
     s.vrr = ini_int(L"vrr", s.vrr) != 0;
     s.br_souls = std::clamp(ini_int(L"boss_rush_souls", s.br_souls), 1, 100);
     s.coop = std::clamp(ini_int(L"coop", s.coop), (int)COOP_OFF, (int)COOP_JOIN);
@@ -235,6 +237,7 @@ static void save_settings() {
     ini_put(L"skip_intro", s.skip_intro);
     ini_put(L"omniroll", s.omniroll);
     ini_put(L"mana_regen", s.mana);
+    ini_put(L"power_save", s.power_save);
     ini_put(L"vrr", s.vrr);
     ini_put(L"boss_rush_souls", s.br_souls);
     ini_put(L"gpu_smoothing", s.gpu_warm);
@@ -339,6 +342,7 @@ static wstring game_env(const Settings& s, const LangEnv* lang) {
     envif(L"DES_SKIP_INTRO", s.skip_intro, L"1");
     envif(L"DES_OMNIROLL", s.omniroll, L"1");
     envif(L"DES_MANA_REGEN", s.mana, L"1");
+    envif(L"DES_POWER_SAVE", s.power_save, L"1");
     envif(L"DES_VRR", s.vrr, L"1");
     envif(L"LD_GPU_WARM", s.gpu_warm, L"2");
     // Co-op plays game_coop, made from game\ (PLAY.bat), so it cannot go with Boss rush's game_bossrush:
@@ -490,6 +494,7 @@ enum {
     ID_PLAY = IDOK, ID_FPS = 100, ID_CUSTOM, ID_FPS_HINT, ID_RES, ID_SHADOW, ID_GAME0, ID_GAME1, ID_GAME2, ID_GAME3,
     ID_FULLSCREEN, ID_MOVIES, ID_GOD, ID_RECORD, ID_DUMP, ID_LETTER, ID_PIN, ID_NOREBUILD, ID_SKIPINTRO, ID_VRR, ID_EXTRA,
     ID_UPDATE, ID_REPORT, ID_CONTROLS, ID_FOLDERS, ID_STATUS, ID_BRSOULS, ID_GPUWARM, ID_LANG, ID_EASY, ID_OMNIROLL, ID_QOL, ID_MANA, ID_ADV, ID_WMIN, ID_WCLOSE, ID_BRSOULS_LBL,
+    ID_POWERSAVE,
     ID_COOP, ID_COOP_LBL, ID_COOP_JOIN, ID_COOP_ADDR, ID_COOP_HINT, ID_COOP_NETLBL, ID_COOP_NET, ID_COOP_NETNOTE,
     ID_COOP_LANLBL, ID_COOP_COPY,
     ID_F_SAVES = 200, ID_F_LOGS, ID_F_PERF, ID_F_REPLACE, ID_F_DUMP, ID_F_CAPTURES, ID_F_MODELS, ID_F_ROOT,
@@ -943,6 +948,7 @@ static void read_controls() {
     s.skip_intro = checked(ID_SKIPINTRO);
     s.omniroll = checked(ID_OMNIROLL);
     s.mana = checked(ID_MANA);
+    s.power_save = checked(ID_POWERSAVE);
     s.vrr = checked(ID_VRR);
     {
         int i = (int)SendMessageW(item(ID_BRSOULS), CB_GETCURSEL, 0, 0);
@@ -980,6 +986,7 @@ static void write_controls() {
     check(ID_SKIPINTRO, s.skip_intro);
     check(ID_OMNIROLL, s.omniroll);
     check(ID_MANA, s.mana);
+    check(ID_POWERSAVE, s.power_save);
     check(ID_VRR, s.vrr);
     {
         int sel = 0;
@@ -2226,6 +2233,9 @@ static void create_controls() {
     main_(add(WC_BUTTONW, L"Skip the intro", BS_AUTOCHECKBOX | WS_TABSTOP, ID_SKIPINTRO, CL, y, 140, 22,
               L"Straight to PRESS START: confirms the autosave notice, fast-forwards the logos and skips the opening "
               L"movie, so the game starts at the title screen in a few seconds. The story movies later on still play."));
+    main_(add(WC_BUTTONW, L"Power saving (laptops)", BS_AUTOCHECKBOX | WS_TABSTOP, ID_POWERSAVE, C2, y, 150, 22,
+              L"For laptops: the game lets an idle helper thread sleep instead of keeping a CPU core busy, so it runs "
+              L"cooler and quieter. Up to about 6% fewer frames in the heaviest areas. Desktop PCs don't need it."));
     y += 32;
     g_rings = RECT{CL, y, CL + W, y + 84};
     main_(add(WC_BUTTONW, L"Easy mode (F7)", BS_AUTOCHECKBOX | WS_TABSTOP | WS_GROUP, ID_EASY, CL + 10, y + 30, 126, 22,
