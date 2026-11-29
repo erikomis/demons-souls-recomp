@@ -48,6 +48,7 @@ extern "C" void ds_toc_check(void* p)
     if (r2 == 0x019B5040u || r2 == 0x019D3BACu || r2 == 0x019C448Cu) return;   /* USA BLUS-30443 */
     if (r2 == 0x019B5270u || r2 == 0x019D3DDCu || r2 == 0x019C46BCu) return;   /* Europe BLES-00932 */
     if (r2 == 0x01A01CA8u || r2 == 0x01A20814u || r2 == 0x01A110F4u) return;   /* Asia BCAS-20071 */
+    if (r2 == 0x019F1A40u || r2 == 0x01A105ACu || r2 == 0x01A00E8Cu) return;   /* Japan BCJS-30022 */
     static int reported = 0;
     if (reported >= 6) return;
     reported++;

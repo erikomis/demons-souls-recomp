@@ -1,0 +1,565 @@
+{
+ "func_00000090": {
+  "kind": "missing-in-us"
+ },
+ "func_00000AC4": {
+  "kind": "missing-in-us"
+ },
+ "func_00001090": {
+  "kind": "missing-in-us"
+ },
+ "func_00002C40": {
+  "kind": "missing-in-us"
+ },
+ "func_00003010": {
+  "kind": "missing-in-us"
+ },
+ "func_00004808": {
+  "kind": "missing-in-us"
+ },
+ "func_00004958": {
+  "kind": "missing-in-us"
+ },
+ "func_000049C0": {
+  "kind": "missing-in-us"
+ },
+ "func_00005120": {
+  "kind": "missing-in-us"
+ },
+ "func_00005288": {
+  "kind": "missing-in-us"
+ },
+ "func_000063E8": {
+  "kind": "missing-in-us"
+ },
+ "func_00006428": {
+  "kind": "missing-in-us"
+ },
+ "func_0000B49C": {
+  "kind": "missing-in-us"
+ },
+ "func_0000B538": {
+  "kind": "missing-in-us"
+ },
+ "func_0000C330": {
+  "kind": "missing-in-us"
+ },
+ "func_0000C39C": {
+  "kind": "missing-in-us"
+ },
+ "func_00011B5C": {
+  "kind": "missing-in-us"
+ },
+ "func_00011BF8": {
+  "kind": "missing-in-us"
+ },
+ "func_00013E7C": {
+  "kind": "missing-in-us"
+ },
+ "func_00013F18": {
+  "kind": "missing-in-us"
+ },
+ "func_0001781C": {
+  "kind": "missing-in-us"
+ },
+ "func_000178B8": {
+  "kind": "missing-in-us"
+ },
+ "func_00019718": {
+  "guess": "00019948",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_00019948"
+ },
+ "func_0001B8D0": {
+  "kind": "missing-in-us"
+ },
+ "func_000CBB70": {
+  "kind": "missing-in-us"
+ },
+ "func_000CDDD8": {
+  "guess": "000CE0A0",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_000CE0A0"
+ },
+ "func_00115370": {
+  "kind": "missing-in-us"
+ },
+ "func_001192B0": {
+  "guess": "001195C0",
+  "kind": "fuzzy",
+  "runner_up": [
+   [
+    0.691,
+    "func_00113BC0"
+   ],
+   [
+    0.673,
+    "func_00157D80"
+   ]
+  ],
+  "score": 0.998,
+  "target": "func_001195C0",
+  "us_lines": 1154
+ },
+ "func_00119670": {
+  "kind": "missing-in-us"
+ },
+ "func_0011F120": {
+  "guess": "0011ECF0",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_0011ECF0"
+ },
+ "func_0018E8F0": {
+  "guess": "0018E1E8",
+  "kind": "exact-3",
+  "score": 1.0,
+  "target": "func_0018E1E8"
+ },
+ "func_0018EA78": {
+  "guess": "0018E370",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_0018E370"
+ },
+ "func_001A1390": {
+  "guess": "001A0D60",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_001A0D60"
+ },
+ "func_001A2DC8": {
+  "guess": "001A2798",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_001A2798"
+ },
+ "func_001CD398": {
+  "guess": "001CCD58",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_001CCD58"
+ },
+ "func_0020DC58": {
+  "kind": "missing-in-us"
+ },
+ "func_002107B8": {
+  "kind": "missing-in-us"
+ },
+ "func_00217EA0": {
+  "guess": "00217860",
+  "kind": "exact-2",
+  "score": 1.0,
+  "target": "func_00217860"
+ },
+ "func_00218680": {
+  "guess": "00218040",
+  "kind": "exact-16",
+  "score": 1.0,
+  "target": "func_00218040"
+ },
+ "func_00224B10": {
+  "kind": "missing-in-us"
+ },
+ "func_00273BE0": {
+  "kind": "missing-in-us"
+ },
+ "func_0027D688": {
+  "guess": "0027D040",
+  "kind": "exact-3",
+  "score": 1.0,
+  "target": "func_0027D040"
+ },
+ "func_0027F648": {
+  "guess": "0027F000",
+  "kind": "exact-93",
+  "score": 1.0,
+  "target": "func_0027F000"
+ },
+ "func_00280DC8": {
+  "kind": "missing-in-us"
+ },
+ "func_0028B898": {
+  "guess": "0028B250",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_0028B250"
+ },
+ "func_002D0118": {
+  "kind": "missing-in-us"
+ },
+ "func_002DC458": {
+  "guess": "002DBDF8",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_002DBDF8"
+ },
+ "func_002F79D0": {
+  "guess": "002F7370",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_002F7370"
+ },
+ "func_0031A7C8": {
+  "guess": "0031A168",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_0031A168"
+ },
+ "func_0031C5F8": {
+  "guess": "0031BF98",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_0031BF98"
+ },
+ "func_0033BBB8": {
+  "kind": "missing-in-us"
+ },
+ "func_003489E0": {
+  "guess": "00348380",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_00348380"
+ },
+ "func_003A1700": {
+  "kind": "missing-in-us"
+ },
+ "func_004142A8": {
+  "kind": "missing-in-us"
+ },
+ "func_00414F88": {
+  "kind": "missing-in-us"
+ },
+ "func_004176F8": {
+  "kind": "missing-in-us"
+ },
+ "func_00419610": {
+  "kind": "missing-in-us"
+ },
+ "func_004236E0": {
+  "guess": "00423060",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_00423060"
+ },
+ "func_00424408": {
+  "guess": "00423D88",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_00423D88"
+ },
+ "func_00426438": {
+  "guess": "00425DB8",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_00425DB8"
+ },
+ "func_00428BA0": {
+  "guess": "00428520",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_00428520"
+ },
+ "func_0044DA40": {
+  "guess": "0044D398",
+  "kind": "exact-25",
+  "score": 1.0,
+  "target": "func_0044D398"
+ },
+ "func_00451368": {
+  "guess": "00450CC0",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_00450CC0"
+ },
+ "func_00451CE0": {
+  "guess": "00451638",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_00451638"
+ },
+ "func_00451DF0": {
+  "guess": "00451748",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_00451748"
+ },
+ "func_00459D58": {
+  "guess": "004596B0",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_004596B0"
+ },
+ "func_0052B260": {
+  "kind": "missing-in-us"
+ },
+ "func_0052C2D8": {
+  "kind": "missing-in-us"
+ },
+ "func_005391A0": {
+  "guess": "00538AF8",
+  "kind": "exact-80",
+  "score": 1.0,
+  "target": "func_00538AF8"
+ },
+ "func_00539310": {
+  "guess": "00538C68",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_00538C68"
+ },
+ "func_0053CC90": {
+  "guess": "0053C5E8",
+  "kind": "exact-7",
+  "score": 1.0,
+  "target": "func_0053C5E8"
+ },
+ "func_0053CFE8": {
+  "kind": "missing-in-us"
+ },
+ "func_00540D90": {
+  "kind": "missing-in-us"
+ },
+ "func_00553068": {
+  "guess": "005529F8",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_005529F8"
+ },
+ "func_005754E8": {
+  "guess": "00571D30",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_00571D30"
+ },
+ "func_005758A8": {
+  "guess": "005720F0",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_005720F0"
+ },
+ "func_005D1B30": {
+  "guess": "005CDE70",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_005CDE70"
+ },
+ "func_005F71D0": {
+  "kind": "missing-in-us"
+ },
+ "func_00607A78": {
+  "guess": "00603DB8",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_00603DB8"
+ },
+ "func_00720F80": {
+  "kind": "missing-in-us"
+ },
+ "func_007349B0": {
+  "guess": "007311C0",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_007311C0"
+ },
+ "func_007349E0": {
+  "guess": "007311F0",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_007311F0"
+ },
+ "func_00735118": {
+  "guess": "00731928",
+  "kind": "exact-32",
+  "score": 1.0,
+  "target": "func_00731928"
+ },
+ "func_00735158": {
+  "guess": "00731968",
+  "kind": "exact-3",
+  "score": 1.0,
+  "target": "func_00731968"
+ },
+ "func_007415B8": {
+  "guess": "0073DDC8",
+  "kind": "exact-3",
+  "score": 1.0,
+  "target": "func_0073DDC8"
+ },
+ "func_0079BBF8": {
+  "kind": "missing-in-us"
+ },
+ "func_007B0FB0": {
+  "guess": "007AD580",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_007AD580"
+ },
+ "func_007B2238": {
+  "guess": "007AE808",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_007AE808"
+ },
+ "func_007BEA58": {
+  "kind": "missing-in-us"
+ },
+ "func_007D4CE0": {
+  "guess": "007D12B0",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_007D12B0"
+ },
+ "func_007F0B70": {
+  "guess": "007ED140",
+  "kind": "exact-1745",
+  "score": 1.0,
+  "target": "func_007ED140"
+ },
+ "func_007F0B78": {
+  "guess": "007ED148",
+  "kind": "exact-2705",
+  "score": 1.0,
+  "target": "func_007ED148"
+ },
+ "func_007F1F50": {
+  "guess": "007EE520",
+  "kind": "exact-2",
+  "score": 1.0,
+  "target": "func_007EE520"
+ },
+ "func_007FB730": {
+  "guess": "007F7D00",
+  "kind": "exact-5",
+  "score": 1.0,
+  "target": "func_007F7D00"
+ },
+ "func_0089FE58": {
+  "guess": "0089C430",
+  "kind": "exact-3",
+  "score": 1.0,
+  "target": "func_0089C430"
+ },
+ "func_008C73C8": {
+  "guess": "008C39A0",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_008C39A0"
+ },
+ "func_0090BCF0": {
+  "kind": "missing-in-us"
+ },
+ "func_00929220": {
+  "guess": "00925800",
+  "kind": "exact-41",
+  "score": 1.0,
+  "target": "func_00925800"
+ },
+ "func_0096DAD0": {
+  "guess": "0096A0A8",
+  "kind": "exact-30",
+  "score": 1.0,
+  "target": "func_0096A0A8"
+ },
+ "func_00A33F50": {
+  "guess": "00A30528",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_00A30528"
+ },
+ "func_00C02C78": {
+  "kind": "missing-in-us"
+ },
+ "func_00C26FA8": {
+  "guess": "00C23580",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_00C23580"
+ },
+ "func_00CC3820": {
+  "guess": "00CBFDF8",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_00CBFDF8"
+ },
+ "func_00CC3C60": {
+  "guess": "00CC0238",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_00CC0238"
+ },
+ "func_00CC5C20": {
+  "guess": "00CC21F8",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_00CC21F8"
+ },
+ "func_00DFE110": {
+  "kind": "missing-in-us"
+ },
+ "func_00DFE2F0": {
+  "kind": "missing-in-us"
+ },
+ "func_00DFE768": {
+  "kind": "missing-in-us"
+ },
+ "func_00DFE9F8": {
+  "kind": "missing-in-us"
+ },
+ "func_00DFF0D0": {
+  "kind": "missing-in-us"
+ },
+ "func_00E00D10": {
+  "kind": "missing-in-us"
+ },
+ "func_00E2D0C8": {
+  "guess": "00E296A0",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_00E296A0"
+ },
+ "func_00E2D2B0": {
+  "guess": "00E29888",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_00E29888"
+ },
+ "func_00F80970": {
+  "guess": "00F7CF08",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_00F7CF08"
+ },
+ "func_00F86618": {
+  "guess": "00F82BB0",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_00F82BB0"
+ },
+ "func_00FB9070": {
+  "guess": "00FB5608",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_00FB5608"
+ },
+ "func_016ADCF0": {
+  "guess": "016AA288",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_016AA288"
+ },
+ "func_016ADE14": {
+  "guess": "016AA3AC",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_016AA3AC"
+ },
+ "func_016ADF60": {
+  "guess": "016AA4F8",
+  "kind": "exact",
+  "score": 1.0,
+  "target": "func_016AA4F8"
+ }
+}

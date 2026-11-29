@@ -373,6 +373,9 @@ def item_msg(raw_plain):
     """Item texts: the Nexial Binding's (goods 1033) description (FMG 20) and story (FMG 24) say it keeps souls."""
     bnd = sf.Bnd3(raw_plain)
     old = {fid: fmg_strings(bnd_entry(bnd, eid=fid)['data']) for fid in NEXIAL_OLD_SHA}
+    if japanese():
+        print("  item texts: the Japan disc, the Nexial Binding's texts stay as they are")
+        return raw_plain
     for fid, sha in NEXIAL_OLD_SHA.items():
         if translation() and old[fid].get(1033) is not None and \
                 hashlib.sha256(old[fid][1033].encode('utf-8')).hexdigest() != sha:
@@ -394,11 +397,17 @@ def menu_msg(raw_plain):
     bnd = sf.Bnd3(raw_plain)
     e = bnd_entry(bnd, eid=30)                     # event texts
     old = fmg_strings(e['data'])
-    if translation():   # a translation (translations/): the same slots; the boss prompts stay English
-        assert old.get(10010710) and all(old.get(k) is None for k in TEXTS), 'not the tested event text slots'
+    # the Japan disc (an earlier build) still has an online notice in the first slot (10010700, "you can now invade
+    # the demon's area"); it is only shown online, so the boss prompt takes its place there
+    taken = [k for k in TEXTS if old.get(k) is not None] if japanese() else []
+    if translation() or japanese():   # a translation (translations/) / Japan: the same slots; prompts in English
+        assert old.get(10010710) and taken in ([], [10010700]) and \
+            all(old.get(k) is None for k in TEXTS if k not in taken), 'not the tested event text slots'
     else:
         assert old.get(10010710) == 'Return to the Nexus?', 'not the tested event texts (NA English)'
-    e['data'] = fmg_set(e['data'], TEXTS)
+    if taken:
+        e['data'] = fmg_replace(e['data'], {k: TEXTS[k] for k in taken})
+    e['data'] = fmg_set(e['data'], {k: v for k, v in TEXTS.items() if k not in taken})
     new = fmg_strings(e['data'])
     assert all(new[k] == v for k, v in TEXTS.items()) and all(new[k] == v for k, v in old.items() if k not in TEXTS)
     return bnd.write()
@@ -544,9 +553,18 @@ def link_tree(src, dst):
 
 
 def eng_dir(kind):
-    """The English text / font folder: NA_ENGLISH on the USA / Europe discs, ASIA_ENGLISH on the Asia one."""
+    """The English text / font folder: NA_ENGLISH on the USA / Europe discs, ASIA_ENGLISH on the Asia one; the
+    Japan disc has only Japanese text, in the folder itself ('')."""
     return next((d for d in ('NA_ENGLISH', 'ASIA_ENGLISH') if os.path.isdir(os.path.join(GAME, USR, kind, d))),
-                'NA_ENGLISH')
+                '' if japanese() else 'NA_ENGLISH')
+
+
+def japanese():
+    """The Japan disc (BCJS-30022): MSG/menu.msgbnd and no English folder. The boss prompts are added in English
+    there too (as over a translation); the Nexial Binding's texts stay as they are."""
+    m = os.path.join(GAME, USR, 'MSG')
+    return not any(os.path.isdir(os.path.join(m, d)) for d in ('NA_ENGLISH', 'ASIA_ENGLISH')) and \
+        os.path.isfile(os.path.join(m, 'menu.msgbnd.dcx'))
 
 
 def param_bnd():

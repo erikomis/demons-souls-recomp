@@ -44,6 +44,16 @@ REGIONS = {
         'redump_page': 'http://redump.org/disc/63200/',
         'lifted_patch': 'lifted-code-asia.patch',
     },
+    'JAPAN': {
+        'title_id': 'BCJS30022', 'serial': 'BCJS-30022', 'name': 'Japan',
+        'eboot_bin_sha256': '3ceb550bc33c1b705421c34754ffd87464233b6ceede938baa881489272d8120',
+        'eboot_elf_sha256': '20ccff53aeb79d1ebc81e8cd9d42f6d23984619d4319702eb132437126ae2dc7',
+        # a still earlier build (Dec 2008), close to the Asia one: both jobs are the Asia images
+        'spurs_jobs': [(0x17A1A80, 384, 'B1463A6F2DF960AC'), (0x17A1C00, 2064, 'DE217DB1989C21EA')],
+        'lift_args': ['--code-end', '0x16f0a8c', '--chunks', '128'],
+        'redump_page': 'http://redump.org/disc/59863/',
+        'lifted_patch': 'lifted-code-japan.patch',
+    },
 }
 BY_TITLE = {r['title_id']: k for k, r in REGIONS.items()}
 DEFAULT = 'US'

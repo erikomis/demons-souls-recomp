@@ -9,7 +9,7 @@ update of this repo, steps 3 and 5 re-apply the patches that changed (setup/patc
      from RPCS3's public source (RPCS3 itself if that fails)
   3. fetch ps3recomp at the tested commit + our patches   -> deps/ps3recomp
   4. recompile the game's PPU and SPU code to C/C++       -> port/recompiled, port/spu
-  5. apply this port's edits to the recompiled code       (patches/lifted-code.patch; Europe -eu, Asia -asia)
+  5. apply this port's edits to the recompiled code       (patches/lifted-code.patch; Europe -eu, Asia -asia, Japan -japan)
   6. build DemonsSoulsRecomp.exe                          -> port/build_opt (setup/build.py)
 
 usage: SETUP.bat [image.iso | image.zip | dumped disc folder] [--key HEX | --key file.dkey]
@@ -51,7 +51,7 @@ SEVENZR_SHA256 = '9bf582b894dfa665f852d7e9112b02290a1c303c2d95a21fcdc41ffcb03143
 VCRT_MIN = (14, 40)   # RPCS3's Windows builds are made with Visual C++ 14.5x; its runtime must not be older
 VCREDIST_URL = 'https://aka.ms/vs/17/release/vc_redist.x64.exe'   # Microsoft's own link to the newest x64 runtime
 
-# The release (USA BLUS-30443, Europe BLES-00932 or Asia BCAS-20071, setup/region.py) decides the EBOOT hashes, the lift settings,
+# The release (USA BLUS-30443, Europe BLES-00932, Asia BCAS-20071 or Japan BCJS-30022, setup/region.py) decides the EBOOT hashes, the lift settings,
 # the SPURS job offsets, Redump's page for the disc (its "Disc Key" line is the key an encrypted Redump image
 # needs; opened for the player when there is no .dkey, the key itself is never part of this kit) and which
 # patch carries the port's edits to the recompiled code. Read from the game's PARAM.SFO; the US one until
@@ -164,12 +164,12 @@ def find_eboot_elf():
 def get_image(args, cfg):
     src = args.get('image') or cfg.get('image')
     if not src or not os.path.exists(src):
-        say('  Pick your Demon\'s Souls disc image (USA BLUS-30443, Europe BLES-00932 or Asia BCAS-20071; .iso or Redump .zip)...')
+        say('  Pick your Demon\'s Souls disc image (USA BLUS-30443, Europe BLES-00932, Asia BCAS-20071 or Japan BCJS-30022; .iso or Redump .zip)...')
         src = pick_file("Demon's Souls disc image", ('iso', 'zip')) or src
     while not src or not os.path.exists(src):
         if src:
             say(f'  not found: {src}')
-        say('  Drag your Demon\'s Souls (USA BLUS-30443, Europe BLES-00932 or Asia BCAS-20071) disc image -- .iso, a Redump .zip,')
+        say('  Drag your Demon\'s Souls (USA BLUS-30443, Europe BLES-00932, Asia BCAS-20071 or Japan BCJS-30022) disc image -- .iso, a Redump .zip,')
         say('  or a dumped disc folder that has PS3_GAME in it -- into this window and press Enter:')
         src = ask('  > ')
     return os.path.abspath(src)
@@ -251,7 +251,7 @@ def use_release(title_id):
     else:
         set_region(region.DEFAULT)
         say(f'  WARNING: this disc is {title_id or "not recognised"}; this port supports Demon\'s Souls USA'
-            ' (BLUS-30443), Europe (BLES-00932) and Asia (BCAS-20071). Going on as for the USA disc.')
+            ' (BLUS-30443), Europe (BLES-00932), Asia (BCAS-20071) and Japan (BCJS-30022). Going on as for the USA disc.')
 
 
 def step_game(args, cfg):
@@ -765,7 +765,7 @@ def main():
     if shutil.which('git') is None:
         fail(f'git is not installed ({SETUP_NAME} normally checks this)')
     cfg = load_config()
-    say("Demon's Souls (USA BLUS-30443 / Europe BLES-00932 / Asia BCAS-20071) -- ps3recomp PC port setup")
+    say("Demon's Souls (USA BLUS-30443 / Europe BLES-00932 / Asia BCAS-20071 / Japan BCJS-30022) -- ps3recomp PC port setup")
     step_game(args, cfg)
     step_decrypt(args, cfg)
     step_ps3recomp()

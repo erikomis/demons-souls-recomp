@@ -218,6 +218,16 @@ class Tree:
         return hits
 
 
+def in_comment(line, pos):
+    """True when pos in this '+' line is inside a comment: a ' * ' continuation line, or after an unclosed
+    '/*' or a '//' (a block comment that started on an earlier line and has no '*' prefix is missed)."""
+    st = line.lstrip()
+    if st.startswith('*') or st.startswith('/*') and '*/' not in line[:pos]:
+        return True
+    head = line[:pos]
+    return head.rfind('/*') > head.rfind('*/') or '//' in head
+
+
 def main():
     if len(sys.argv) == 4 and sys.argv[1] == '--check':
         us_sha = sha256_text(sys.argv[2])
@@ -235,6 +245,11 @@ def main():
     ap.add_argument('--manual', nargs='*', default=[], help='US file:old-start of other hunks left out on purpose')
     ap.add_argument('--funcs', help='fmatch.py json: US func -> target func for functions the map refuses')
     ap.add_argument('--partial', action='store_true', help='write the ported hunks even with rejects/warnings')
+    ap.add_argument('--keep-comments', action='store_true',
+                    help='leave address tokens inside comments as written (they name the source release)')
+    ap.add_argument('--skip-generic', action='store_true',
+                    help='port the frame-skip (fix 72) hunks like any other (source patch already of this build '
+                         'family, e.g. Asia -> Japan)')
     ap.add_argument('--addr', nargs='*', default=[], help='US=TARGET hex address pairs the map cannot give (TOC bases)')
     a = ap.parse_args()
     for kv in a.addr:
@@ -271,7 +286,7 @@ def main():
         for h in f['hunks']:
             n_hunks += 1
             origin = f'{us_rel}:{h["old"]}'
-            if any('des_skip_limit' in t for _, t in h['lines']):
+            if not a.skip_generic and any('des_skip_limit' in t for _, t in h['lines']):
                 frame_skip_hunks.append(origin)    # fix 72: made for EU by frame_skip() below
                 continue
             if is_spu:   # SPU function names carry the image's folder (file offset): rename, else unchanged
@@ -383,6 +398,9 @@ def main():
                         for st, en, k, uv, raw in toks(t):
                             ev = pairs.get((k, uv))
                             how = 'hunk'
+                            if a.keep_comments and in_comment(t, st):   # names in comments: left as written
+                                parts.append(t[last:en]); last = en
+                                continue
                             if ev is None:
                                 if k == '0x' and uv in KEEP:
                                     ev, how = uv, 'keep'
