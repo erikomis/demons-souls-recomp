@@ -2,7 +2,7 @@
 
 A native PC build of **Demon's Souls** (PS3). The game's PPU and SPU code is statically recompiled to C/C++
 with [ps3recomp](https://github.com/sp00nznet/ps3recomp) and runs as a normal x64 program on a PS3 runtime and
-a Direct3D 12 renderer. It is not an emulator.
+a Direct3D 12 renderer (Vulkan on native Linux, Metal on macOS). It is not an emulator.
 
 > **No game files are included.** This repo holds only tools, patches and build scripts. SETUP builds the game
 > on your PC from **your own disc image**.
@@ -48,17 +48,27 @@ keeps its own saves.
 
 ## What you need
 
-- **Windows 10/11 x64** with a **Direct3D 12** GPU. AVX2 is used if your CPU has it (Haswell / Ryzen or newer).
-- About **14 GB** free disk space, in a plain folder path (no `[ ]` or `&`).
-- **Your disc image:** a `.iso`, a Redump `.zip`, or a dumped folder with `PS3_GAME` in it. An encrypted image
-  also needs its **disc key**: the `.dkey` file from the dump, or the "Disc Key" line on the disc's Redump page
-  (table above).
-- **Nothing else.** SETUP downloads what is missing into `deps\`, checksum-verified, with no installer or admin
-  rights: portable Python and Git, the PS3 keys for `EBOOT.BIN` (from [RPCS3](https://rpcs3.net)'s public
-  source), and a portable LLVM with Microsoft's SDK via [xwin](https://github.com/Jake-Shadle/xwin). An existing
-  Python 3.10+, Git, or Visual Studio 2022 (C++) + LLVM 17+ is used instead.
+| | Windows | Linux / Steam Deck | macOS |
+|---|---|---|---|
+| **computer** | Windows 10/11 x64, a Direct3D 12 GPU | x86-64 with a Vulkan driver, or a Steam Deck | Apple silicon |
+| **free space** | about 14 GB | about 14 GB (25 GB for the Proton build) | about 14 GB |
+| **tools** | none: SETUP fetches portable ones | none: the installer adds what is missing | Xcode tools + Homebrew packages |
 
-## Install (Windows)
+- **Your disc image** (any of the [four discs](#supported-discs)): a `.iso`, a Redump `.zip`, or a dumped folder
+  with `PS3_GAME` in it. An encrypted image also needs its **disc key**: the `.dkey` file from the dump, or the
+  "Disc Key" line on the disc's Redump page.
+- **An internet connection** the first time, and a plain folder path (no `[ ]` or `&`).
+- **What gets downloaded** (checksum-verified, no admin rights on Windows): Python and Git if missing, the PS3
+  keys for `EBOOT.BIN` (from [RPCS3](https://rpcs3.net)'s public source), ps3recomp, and on Windows a portable
+  LLVM with Microsoft's SDK via [xwin](https://github.com/Jake-Shadle/xwin). An installed Python 3.10+, Git, or
+  Visual Studio 2022 + LLVM 17+ is used instead.
+
+Each release has one download per system: `-Windows.zip`, `-Linux.zip` (plus the setup AppImage) and
+`-macOS.zip`.
+
+## Install
+
+### Windows
 
 1. Download **`DemonsSoulsRecomp-<version>-Windows.zip`** from the newest
    **[release](https://github.com/timboat/demons-souls-recomp/releases/latest)** and unpack it, e.g. to
@@ -69,7 +79,8 @@ keeps its own saves.
 4. Wait for **All done** (10–40 minutes; the compile is the long part), then press **PLAY**.
 
 If something fails, fix what it says and run SETUP.bat again: finished steps are skipped. The compiler's output
-is in `logs\build_last.txt`.
+is in `logs\build_last.txt`. **Updating:** **Check for updates** in the launcher downloads the newest release,
+rebuilds what changed and reopens; game files, saves and settings are kept.
 
 <details><summary>What SETUP does</summary>
 
@@ -85,31 +96,54 @@ is in `logs\build_last.txt`.
 \* on a fast 16-core PC.
 </details>
 
-**Updating:** press **Check for updates** in the launcher. It downloads the newest release, rebuilds what
-changed and reopens; your game files, saves and settings are kept. (Copies from before v2026.11.03.7: unpack the
-newest ZIP over your folder once.) *Keep my build after updates* (`DES_NO_REBUILD=1`) skips the rebuild.
+### Linux / Steam Deck: native (recommended)
 
-## Other systems
+The game as a Linux program drawn with Vulkan, no Proton. On the Steam Deck five of the seven archstones hold
+60 fps; the heaviest spots run at 48–56 ([frame rates](docs/LINUX_NATIVE.md#steam-deck-frame-rates)).
 
-Each release has one download per system: `-Windows.zip`, `-Linux.zip` (plus the setup AppImage) and
-`-macOS.zip`.
+1. `git clone https://github.com/timboat/demons-souls-recomp` (the release's Linux ZIP works too, but the
+   launcher's Update button needs the clone). On a Steam Deck, do the setup in desktop mode.
+2. Run `demons-souls-recomp/linux/native/install.sh`. Its window asks for your disc image and disc key, then
+   **Install** does the rest: missing build tools come from your package manager after one password prompt
+   (Arch, Debian / Ubuntu, Fedora; on SteamOS a build container), then the build. Run it again after a failure.
+3. Play from the applications menu or `python3 linux/native/launcher.py`. The launcher keeps your settings,
+   updates and rebuilds, and **Add to Steam** makes a game-mode shortcut. `linux/native/play.sh` starts the game
+   directly.
 
-- **Linux / Steam Deck, native (recommended):** a Linux program drawn with Vulkan, no Proton. Run
-  `linux/native/install.sh` from a `git clone` (a one-click installer: disc image, key, Install), then play from
-  `python3 linux/native/launcher.py`, which also updates, adds a menu entry and **Add to Steam** for game mode. On
-  the Deck most areas hold 60 fps, the heaviest 48–56. Guide: [docs/LINUX_NATIVE.md](docs/LINUX_NATIVE.md).
-- **Linux / Steam Deck, through Proton:** run `DemonsSoulsRecomp-Setup-x86_64.AppImage` from the release (make
-  it executable first). It asks for the disc image and key, builds into `~/DemonsSoulsRecomp` (`DS_HOME=` for
-  another folder, e.g. an SD card; about 25 GB,
-  10–30 minutes on a desktop, 1–2 hours on a Deck) and starts the game; run it again to play or update. Guide and
-  Steam game mode: [docs/LINUX.md](docs/LINUX.md).
-- **macOS (Apple silicon):** a native arm64 build on Metal by erikomis. It plays smoothly but is behind on some
-  features. `xcode-select --install`, then `brew install cmake ninja sdl2 glslang spirv-cross ffmpeg python@3.12`,
-  then `DES_ISO="/path/to/image.iso" mac/install.sh` (a Redump image also needs `DES_KEY=<key>`) and
-  `mac/play.sh`; `mac/launcher/` has a desktop app. Guide: [docs/MACOS.md](docs/MACOS.md).
-- **Android (experimental):** an arm64 APK you build yourself from your disc (Linux PC or Mac). It plays at 30
-  fps on a Pixel 10 Pro XL with a controller or touch controls; the AYN Thor is untested (on hold for now).
-  **Never share the APK:** it contains the game's code. Guide: [docs/ANDROID.md](docs/ANDROID.md).
+Details: [docs/LINUX_NATIVE.md](docs/LINUX_NATIVE.md).
+
+### Linux / Steam Deck: through Proton
+
+The Windows build under Steam's compatibility layer. Use it if the native build does not work for you.
+
+1. Download `DemonsSoulsRecomp-Setup-x86_64.AppImage` from the newest
+   [release](https://github.com/timboat/demons-souls-recomp/releases/latest) and make it executable
+   (`chmod +x`, or right-click → Properties → Permissions).
+2. Run it. It asks for your disc image and key and builds into `~/DemonsSoulsRecomp` (`DS_HOME=` for another
+   folder, e.g. an SD card): 10–30 minutes on a desktop, 1–2 hours on a Steam Deck.
+3. It offers to start the game. To play or update later, run the AppImage again (or `linux/play.sh`).
+
+Steam game mode and troubleshooting: [docs/LINUX.md](docs/LINUX.md).
+
+### macOS (Apple silicon)
+
+A native arm64 build on Metal, by erikomis. It plays smoothly but is behind on some features.
+
+1. `xcode-select --install`, then with [Homebrew](https://brew.sh):
+   `brew install cmake ninja sdl2 glslang spirv-cross ffmpeg python@3.12`.
+2. Get this repo (`git clone`, or the release's macOS ZIP) and in its folder run
+   `DES_ISO="/path/to/image.iso" mac/install.sh` (a Redump image also needs `DES_KEY=<32 hex digits or the .dkey>`).
+   After a failure, run it again: it continues where it stopped.
+3. Play with `mac/play.sh`. There is no on-screen keyboard yet: `DES_NAME=<name> mac/play.sh` names your
+   character. `mac/launcher/` has a desktop app that does all of this without a terminal.
+
+Controls and what is still missing: [docs/MACOS.md](docs/MACOS.md).
+
+### Android (experimental)
+
+An arm64 APK you build yourself from your disc, on a Linux PC or a Mac. It plays at 30 fps on a Pixel 10 Pro XL
+with a controller or touch controls; the AYN Thor is untested (on hold for now). **Never share the APK:** it
+contains the game's code. Guide: [docs/ANDROID.md](docs/ANDROID.md).
 
 ## Play
 
