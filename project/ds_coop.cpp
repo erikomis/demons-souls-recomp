@@ -73,6 +73,21 @@ struct NetStart {
             ds_coop_client_start(srv);
             unique_name();
         }
+        /* Both games' datagrams go through the host's own server (the relay), from the first one. The server is the
+         * host's game, so that costs nothing, and it is the one path known to work through a carrier NAT (phone
+         * hotspot) or a router that rewrites the guest's address: the probes come back on it. Tested 2026-11-29
+         * from a phone hotspot: with direct packets first the host's game saw the guest at two addresses (the
+         * router's port 59018, then its member address :3658) and no join completed. */
+        {
+            const char* fr = getenv("PSNR_FORCE_RELAY");
+            if (!fr || !*fr) {
+#ifdef _WIN32
+                _putenv_s("PSNR_FORCE_RELAY", "1");
+#else
+                setenv("PSNR_FORCE_RELAY", "1", 1);
+#endif
+            }
+        }
 #ifdef _WIN32
         _putenv_s("PSNR_RECONNECT", "1");   /* the runtime keeps trying the server: the host may start later */
 #else
@@ -96,7 +111,9 @@ struct NetStart {
             for (std::string said;;) {
                 const unsigned short tcp[1] = { srv_port }, udp[2] = { srv_port, p2p };
                 char why[256] = "";
-                const int ok = ds_upnp_open(tcp, 1, udp, 2, 1800, why, sizeof why);
+                const char* le = getenv("DES_COOP_UPNP_LEASE");   /* dev: a short lease renews sooner */
+                const unsigned lease = le && atoi(le) >= 30 ? (unsigned)atoi(le) : 1800u;
+                const int ok = ds_upnp_open(tcp, 1, udp, 2, lease, why, sizeof why);
                 const std::string line = std::string(ok ? "open -- " : "not opened -- ") + why;
                 if (line != said)
                     fprintf(stderr, "[coop] router ports TCP %u, UDP %u + %u: %s\n", srv_port, srv_port, p2p, line.c_str());

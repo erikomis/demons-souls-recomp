@@ -154,6 +154,9 @@ struct Client {
     uint16_t p2p_port = 0;
     bool has_udp = false;
     sockaddr_in udp_ep{};
+    bool relayed = false;   /* has sent through the relay (logged once) */
+    unsigned long long relayed_n = 0;
+    double relay_said = -100;
     double last_rx = 0;
     bool dead = false;
 
@@ -399,11 +402,52 @@ private:
     /* probes: "PSNR" 01 | user u32 | token u32 | local ip [4]  ->  "PSNR" 81 | ip [4] | port u16 */
     void on_udp()
     {
-        unsigned char d[4096];
+        static unsigned char d[65536];
         sockaddr_in a{};
         socklen_t al = sizeof a;
         const int n = recvfrom(udp, (char*)d, sizeof d, 0, (sockaddr*)&a, &al);
         if (n < 5 || memcmp(d, "PSNR", 4)) return;
+        /* The relay: "PSNR" 03 | from u32 | token u32 | to u32 | payload, sent from the sender's P2P socket, goes on
+         * to the other player's P2P socket as "PSNR" 03 | from u32 | payload (psnr.c psnr_relay_wrap / _unwrap).
+         * np_psnr.c switches a peer to it when nothing came directly 3 s after punching: a guest behind a carrier
+         * NAT (phone hotspot, CGNAT) gets a new outside port for every destination, so the host's game datagrams
+         * to the port the probe showed are dropped, while this server's replies come back on that very path.
+         * In the host's own game the relay costs nothing extra: it is the same machine. */
+        if (d[4] == 0x03 && n >= 17) {
+            const uint32_t from = (uint32_t)d[5] << 24 | d[6] << 16 | d[7] << 8 | d[8];
+            const uint32_t token = (uint32_t)d[9] << 24 | d[10] << 16 | d[11] << 8 | d[12];
+            const uint32_t to = (uint32_t)d[13] << 24 | d[14] << 16 | d[15] << 8 | d[16];
+            Client* src = nullptr; Client* dst = nullptr;
+            for (auto& c : clients) {
+                if (c->id == from && c->token == token) src = c.get();
+                if (c->id == to && to) dst = c.get();
+            }
+            if (!src || !dst || !dst->has_udp || src == dst) {
+                static int said[4];   /* why a relayed datagram was dropped, once each */
+                const int why = !src ? 0 : !dst ? 1 : !dst->has_udp ? 2 : 3;
+                if (!said[why]++) {
+                    char ip[32]; inet_ntop(AF_INET, &a.sin_addr, ip, sizeof ip);
+                    static const char* const reason[4] = { "unknown sender or wrong token", "unknown receiver",
+                                                           "receiver's P2P socket not seen yet", "sender = receiver" };
+                    logf("relay datagram from %s:%u (user %u -> %u) dropped: %s", ip, (unsigned)ntohs(a.sin_port),
+                         from, to, reason[why]);
+                }
+                return;
+            }
+            src->relayed_n++;
+            if (now_s() - src->relay_said > 30) {
+                src->relay_said = now_s();
+                logf("relay: %s has sent %llu datagram(s)", src->label().c_str(), (unsigned long long)src->relayed_n);
+            }
+            if (!src->has_udp || memcmp(&src->udp_ep, &a, sizeof a)) { src->has_udp = true; src->udp_ep = a; }
+            if (!src->relayed) {
+                src->relayed = true;
+                logf("%s: game datagrams to %s go through this server (relay)", src->label().c_str(), dst->label().c_str());
+            }
+            memmove(d + 9, d + 17, (size_t)n - 17);   /* "PSNR" 03 | from (already in place) | payload */
+            sendto(udp, (const char*)d, n - 8, 0, (sockaddr*)&dst->udp_ep, sizeof dst->udp_ep);
+            return;
+        }
         if (d[4] == 0x01 && n >= 17) {
             const uint32_t user = (uint32_t)d[5] << 24 | d[6] << 16 | d[7] << 8 | d[8];
             const uint32_t token = (uint32_t)d[9] << 24 | d[10] << 16 | d[11] << 8 | d[12];
@@ -477,7 +521,7 @@ private:
             if (host_client == c) { std::lock_guard<std::mutex> lk(hs().mu); hs().host_name = name; }
             logf("HELLO '%s' p2p port %u from %s -> user %u", name.c_str(), (unsigned)port, c->ip().c_str(), c->id);
             std::string b;
-            p32(b, c->id); b.append((const char*)&c->addr.sin_addr, 4); p32(b, c->token); p8(b, 0);
+            p32(b, c->id); b.append((const char*)&c->addr.sin_addr, 4); p32(b, c->token); p8(b, 1);   /* 1: relay */
             c->reply(HELLO_ACK, req, b);
             break;
         }

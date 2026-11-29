@@ -180,7 +180,7 @@ class Conn:
             return None, get32(p, 0)
         check(t == HELLO_ACK and len(p) >= 8, 'HELLO_ACK')
         self.user, self.ip, self.token = get32(p, 0), socket.inet_ntoa(p[4:8]), get32(p, 8)
-        check(len(p) >= 13 and (p[12] & 1) == 0, 'relay flag off')
+        check(len(p) >= 13 and (p[12] & 1) == (1 if os.environ.get('PSNR_SELFTEST_CMD') else 0), 'relay flag (on in the game\'s server)')
         return self.user, 0
 
 
@@ -223,9 +223,33 @@ def main():
         run(port)
         if cmd:
             coop_get(port)
+            relay(port)
         print('PASS: %d checks; server log %s' % (CHECKS, logf))
     finally:
         srv.kill(); srv.wait()
+
+
+def relay(port):
+    """The relay (ds_coop_server.cpp only): "PSNR" 03 | from | token | to | payload from A's P2P socket arrives at
+    B's P2P socket as "PSNR" 03 | from | payload (psnr.c psnr_relay_wrap / _unwrap)."""
+    ua = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); ua.bind(('127.0.0.1', 0)); ua.settimeout(3)
+    ub = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); ub.bind(('127.0.0.1', 0)); ub.settimeout(3)
+    A, B = Conn(port), Conn(port)
+    a_id, _ = A.hello('relay-a', ua.getsockname()[1]); a_tok = A.token
+    b_id, _ = B.hello('relay-b', ub.getsockname()[1])
+    probe(ua, A, port); probe(ub, B, port)
+    payload = b'game datagram \x00\x01\xff'
+    ua.sendto(b'PSNR\x03' + struct.pack('>III', a_id, a_tok, b_id) + payload, ('127.0.0.1', port))
+    d, _ = ub.recvfrom(4096)
+    check(d == b'PSNR\x03' + struct.pack('>I', a_id) + payload, 'relayed datagram')
+    ua.sendto(b'PSNR\x03' + struct.pack('>III', a_id, a_tok ^ 1, b_id) + payload, ('127.0.0.1', port))
+    ub.settimeout(0.5)
+    try:
+        ub.recvfrom(4096); check(False, 'bad token must not relay')
+    except socket.timeout:
+        check(True, 'bad token dropped')
+    A.s.close(); B.s.close(); ua.close(); ub.close()
+    print('RELAY   A -> B through the server; a bad token is dropped')
 
 
 def coop_get(port):

@@ -273,7 +273,7 @@ diff -ruN a/recompiled/ppu_recomp_009.cpp b/recompiled/ppu_recomp_009.cpp
  } while(0)
  
  /* Each lifted function opens with PPU_MM_SNAP; its loads and stores use that
-@@ -38897,8 +38899,597 @@
+@@ -38897,8 +38899,602 @@
          return;
  }
  
@@ -492,6 +492,11 @@ diff -ruN a/recompiled/ppu_recomp_009.cpp b/recompiled/ppu_recomp_009.cpp
 +                coop_export(b, n, vm_read32(key + 8), vm_read32(key + 12));
 +            } else fprintf(stderr, "[coop] host key length %u?\n", n);
 +        }
++        /* func_00E00D10 deep-copies the key into the game's 1 MB network heap (0x18A00000): free that copy, as the
++         * guest branch does. Without this every poll (once a second) leaked ~0x180 bytes, the heap ran out after
++         * about 30 minutes, the game then created and left a room every second and finally stalled (2026-11-29). */
++        ctx->gpr[3] = key; ctx->gpr[2] = save.gpr[2];
++        func_00DFE768(ctx); DRAIN_TRAMPOLINE(ctx);
 +    } else {
 +        unsigned char b[0x200];
 +        const unsigned n = coop_import(b, sizeof b);

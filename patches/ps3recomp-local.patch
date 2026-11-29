@@ -9715,7 +9715,7 @@ index 17e7c67..51a17d2 100644
      if (!s_osk_loaded)
          return CELL_OSK_ERROR_DIALOG_NOT_LOADED;
 diff --git a/libs/network/np_psnr.c b/libs/network/np_psnr.c
-index 8adba0ba..6181f655 100644
+index 8adba0ba..c5296110 100644
 --- a/libs/network/np_psnr.c
 +++ b/libs/network/np_psnr.c
 @@ -117,26 +117,150 @@ int np_psnr_connected(void)
@@ -9901,7 +9901,25 @@ index 8adba0ba..6181f655 100644
  void np_psnr_set_p2p_sender(np_psnr_p2p_send_fn fn)
  {
      s_p2p_send = fn;
-@@ -295,6 +428,18 @@ int np_psnr_p2p_filter(void* buf, uint32_t* len, uint8_t from_ip[4], uint16_t* f
+@@ -278,6 +411,17 @@ int np_psnr_p2p_filter(void* buf, uint32_t* len, uint8_t from_ip[4], uint16_t* f
+             drop = 0;
+         }
+         UNLOCK();
++        {   /* what comes in through the relay, per sender, every 30 s; and drops, which were silent */
++            static uint64_t said_at;
++            static unsigned got, dropped;
++            if (drop) dropped++; else got++;
++            const uint64_t now = nat_now_ms();
++            if (now - said_at > 30000 || (drop && dropped == 1)) {
++                said_at = now;
++                printf("[psnr] relay in: %u datagram(s) passed on, %u dropped (last from user %u%s)\n",
++                       got, dropped, from, drop ? ": not a peer we know" : "");
++            }
++        }
+         return drop;
+     }
+     if (psnr_probe_reply(buf, *len, ip, &port)) {
+@@ -295,6 +439,26 @@ int np_psnr_p2p_filter(void* buf, uint32_t* len, uint8_t from_ip[4], uint16_t* f
      return 1;
  }
  
@@ -9917,10 +9935,39 @@ index 8adba0ba..6181f655 100644
 +    if (sip[0] != 127) memcpy(ip, sip, 4);
 +}
 +
++/* PSNR_FORCE_RELAY=1: every peer's datagrams through the relay (see np_psnr_punch) */
++static int force_relay(void)
++{
++    static int force = -1;
++    if (force < 0) { const char* f = getenv("PSNR_FORCE_RELAY"); force = f && *f == '1'; }
++    return force;
++}
++
  void np_psnr_punch(uint32_t user, const uint8_t ip[4], uint16_t port)
  {
      if (user == s_user_id || !port) return;
-@@ -435,9 +580,14 @@ void np_psnr_pump(void)
+@@ -310,6 +474,11 @@ void np_psnr_punch(uint32_t user, const uint8_t ip[4], uint16_t port)
+             memcpy(p->ip, ip, 4);
+             p->port = port;
+             p->relay_stream = relay_stream;
++            /* PSNR_FORCE_RELAY (Demon's Souls co-op sets it): the relay from the first datagram. A peer reached
++             * first directly and then through the relay was two addresses to the title (a guest behind a carrier
++             * NAT arrived from the router's port 59018, then as its member address :3658): the handshake never
++             * completed. One path from the start keeps it one peer. */
++            if (force_relay()) p->relay_udp = 1;
+         }
+         if (!p->punches_left) {
+             p->punches_left = PUNCHES;
+@@ -410,7 +579,7 @@ static void nat_tick(void)
+             p->punches_left--;
+             p->next_punch = now + PUNCH_MS;
+         }
+-        if (!p->relay_udp && !p->heard_at && p->punched_at && now - p->punched_at > RELAY_AFTER &&
++        if (!p->relay_udp && (force_relay() || !p->heard_at) && p->punched_at && now - p->punched_at > RELAY_AFTER &&
+             psnr_relay_available(s_client)) {
+             p->relay_udp = 1;
+             printf("[psnr] nothing direct from %u.%u.%u.%u:%u; its datagrams go through the relay\n",
+@@ -435,9 +604,14 @@ void np_psnr_pump(void)
          int r = psnr_poll(s_client, &m);
          if (r < 0) {
              /* Gone: fail every outstanding request so no title waits forever. */
