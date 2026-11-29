@@ -65,16 +65,18 @@ int ds_joincode_decode(const char* in, char* ipv4_out, unsigned cap)
             words[n][len++] = (char)tolower((unsigned char)ch);
             continue;
         }
-        if (ch && !strchr("- ._,\t", ch)) return 0;   /* a digit, ':' or the like: an address */
+        if (ch && !strchr("- _,\t", ch)) return 0;   /* a digit, '.', ':' or the like: an address or a host name */
         if (len) { words[n][len] = 0; n++; len = 0; }
         if (!ch) break;
     }
     if (n != 4) return 0;
-    int b[4];
+    int b[4], known = 0;
     for (int i = 0; i < 4; i++) {
         b[i] = word_index(words[i], strlen(words[i]));
-        if (b[i] < 0) return -1;
+        known += b[i] >= 0;
     }
+    /* three code words and one that is not: a typo. Fewer: a host name made of four words ("big-red-gaming-pc") */
+    if (known < 4) return known >= 3 ? -1 : 0;
     const int k = snprintf(ipv4_out, cap, "%d.%d.%d.%d", b[0], b[1], b[2], b[3]);
     return k > 0 && (unsigned)k < cap ? 1 : 0;
 }
@@ -92,9 +94,11 @@ int main(void)
             { printf("FAIL %s -> %s -> %s\n", a, code, ip); bad++; }
     }
     const struct { const char* in; int rc; const char* ip; } t[] = {
-        {"amber-tiger-lake-moon", 1, 0}, {"AMBER Tiger lake moon", 1, 0}, {"amb.tig_lak,moo", 1, 0},
+        {"amber-tiger-lake-moon", 1, 0}, {"AMBER Tiger lake moon", 1, 0}, {"amb tig_lak,moo", 1, 0},
+        {"my-pc.example.com", 0, 0}, {"a-b-c-d", 0, 0}, {"big-red-gaming-pc", 0, 0}, {"amber.tiger.lake.moon", 0, 0},
         {"192.168.1.20", 0, 0}, {"host.example:36100", 0, 0}, {"amber-tiger-lake", 0, 0},
         {"amber-tiger-lake-moon-oak", 0, 0}, {"amber-tiger-lake-zzz", -1, 0}, {"am-tiger-lake-moon", -1, 0},
+        {"amber-zzz-lake-qqq", 0, 0},
     };
     char ref[32] = "";
     ds_joincode_decode("amber-tiger-lake-moon", ref, sizeof ref);

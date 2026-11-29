@@ -366,7 +366,7 @@ above (game_coop from make_coop.py, saves in `coop/gamedata` copied from `gameda
   ```
 
   `--info` never prints the public address itself (its output may go into a bug report). The launchers show the
-  router's outside address for the friend to type (linux/native/launcher.py asks it in Python, the same SSDP +
+  router's outside address as a join code for the friend to type (linux/native/launcher.py asks it in Python, the same SSDP +
   description + `GetExternalIPAddress` steps, else NAT-PMP, on a thread). Tested (2026-11-28, one home router
   with UPnP IGD WANIPConnection:1 and no NAT-PMP) read-only: `--info` and the native launcher's query find the IGD
   and a public address in under a second, and list the forwardings. With the owner's OK, on the same router:
@@ -375,6 +375,30 @@ above (game_coop from make_coop.py, saves in `coop/gamedata` copied from `gameda
   the router (UPnP)" within a minute (Wine's sockets carry the SSDP search). Killed by the test runner (no exit
   handlers), it left them with the rest of its 1800 s lease, and `--close` removed them. Not tested: a friend
   joining from outside the LAN, NAT-PMP, a router with UPnP off, CGNAT.
+- **Join codes: project/ds_joincode.cpp** (ds_joincode.h). A code is the host's public IPv4 as four words, one per
+  byte (`a.b.c.d` -> `WORDS[a]-WORDS[b]-WORDS[c]-WORDS[d]`), from a fixed list of 256 words, each with its own first
+  three letters. No server: the code is the address, so it changes when the host's address does and is not a
+  secret. **The list must never be reordered or changed**: a code from one version has to mean the same address in
+  every other. linux/native/launcher.py has the same list in Python (`JOIN_WORDS`, with `joincode_encode` /
+  `joincode_decode`); keep the two equal. `ds_joincode_decode` is forgiving: any case; words separated by `-`,
+  space, `_`, `,` or tab; a word may be its first three letters or more (a prefix of the word). It returns 1
+  for a code, 0 for anything that is not one (a digit, `.` or `:` anywhere, not four words, a word over 15
+  letters, or four words of which fewer than three are code words: an address or a host name such as
+  `my-pc.example.com` or `big-red-gaming-pc`, used as it is), -1 when three of the four words are code words and
+  one is not (a typo; the launchers say so before Play). The launchers pass the Join box's text through as `DES_COOP_JOIN`; the game
+  decodes it at start-up in ds_coop.cpp, before the runtime's psnr client reads `PSNR_SERVER`
+  (`[coop] join code "..." -> the host's address` in the log). The launchers show `Join code: ...` only for a
+  public outside address (ds_upnp's classes); no router answer, CGNAT or a private outside address shows the
+  role swap ("Your connection can't host over the internet. Ask your friend to host, ..."). A code carries no
+  port, so a host that needs another outside port gives its address. Self-test (every byte round-trips, prefixes,
+  separators, addresses left alone):
+
+  ```
+  clang++ -std=c++17 -DDS_JOINCODE_MAIN project/ds_joincode.cpp -o /tmp/ds_joincode && /tmp/ds_joincode
+  ```
+
+  It prints `PASS (amber-tiger-lake-moon = 6.244.144.163)` (2026-11-29, Linux); the Python list was compared with
+  the C one word by word, and the Python decode with the C one on 20,000 generated inputs (no difference).
 - **Self-test.** The same checks as mini_psnr.py, plus COOP_GET, against a native build of the server:
 
   ```

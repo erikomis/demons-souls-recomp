@@ -27,6 +27,7 @@ namespace Gdiplus { using std::min; using std::max; }   // gdiplus.h wants the m
 #include <string>
 #include <vector>
 #include "../ds_upnp.h"   // the router's public address for Co-op: Host (the game itself opens the ports)
+#include "../ds_joincode.h"   // that address as four words (the join code); the game turns a code back itself
 
 using std::wstring;
 
@@ -414,12 +415,20 @@ static bool can_play(HWND w, const Settings& s) {
         return false;
     }
     if (s.coop == COOP_JOIN && s.game != GAME_BOSS_RUSH) {
-        // one address: PLAY.bat hands it to the game as it is (a host shows several when it has several networks)
-        bool one = !s.coop_join.empty() && s.coop_join.find_first_of(L" ,;\t") == wstring::npos;
-        if (!one) {
+        // one join code or address: PLAY.bat hands it to the game as it is and the game turns a code into the
+        // address (its words may be split by spaces, dashes or dots); a list (a host with several networks) is not
+        if (s.coop_join.empty() || s.coop_join.find_first_of(L",;") != wstring::npos) {
             MessageBoxW(w, s.coop_join.empty()
-                               ? L"Co-op: Join needs the host's address. The host's launcher shows it (Co-op: Host)."
-                               : L"Co-op: type one address in the Join box, e.g. 192.168.1.20 (no spaces or commas).",
+                               ? L"Co-op: Join needs the host's join code (or address). The host's launcher shows it (Co-op: Host)."
+                               : L"Co-op: type one join code or address in the Join box, e.g. amber-tiger-lake-moon or "
+                                 L"192.168.1.20 (no commas).",
+                        L"Demon's Souls", MB_ICONWARNING);
+            return false;
+        }
+        char u[1024], ip[64];
+        if (WideCharToMultiByte(CP_UTF8, 0, s.coop_join.c_str(), -1, u, sizeof u, nullptr, nullptr) > 0 &&
+            ds_joincode_decode(u, ip, sizeof ip) == -1) {
+            MessageBoxW(w, L"That join code has a word that isn't one of the code words: check the spelling.",
                         L"Demon's Souls", MB_ICONWARNING);
             return false;
         }
@@ -454,7 +463,7 @@ enum {
     ID_PLAY = IDOK, ID_FPS = 100, ID_CUSTOM, ID_FPS_HINT, ID_RES, ID_SHADOW, ID_GAME0, ID_GAME1, ID_GAME2, ID_GAME3,
     ID_FULLSCREEN, ID_MOVIES, ID_GOD, ID_RECORD, ID_DUMP, ID_LETTER, ID_PIN, ID_NOREBUILD, ID_SKIPINTRO, ID_VRR, ID_EXTRA,
     ID_UPDATE, ID_REPORT, ID_CONTROLS, ID_FOLDERS, ID_STATUS, ID_BRSOULS, ID_GPUWARM, ID_COOP, ID_COOP_JOIN,
-    ID_COOP_ADDR, ID_COOP_HINT, ID_COOP_NETLBL, ID_COOP_NET, ID_COOP_NETNOTE,
+    ID_COOP_ADDR, ID_COOP_HINT, ID_COOP_NETLBL, ID_COOP_NET, ID_COOP_NETNOTE, ID_COOP_LANLBL, ID_COOP_COPY,
     ID_F_SAVES = 200, ID_F_LOGS, ID_F_PERF, ID_F_REPLACE, ID_F_DUMP, ID_F_CAPTURES, ID_F_MODELS, ID_F_ROOT,
 };
 static const UINT WM_GAME_DONE = WM_APP + 1, WM_UPDATE_CHECKED = WM_APP + 2, WM_NET_FOUND = WM_APP + 3;
@@ -600,36 +609,91 @@ static DWORD WINAPI net_thread(void*) {
     return 0;
 }
 
-// The Internet line (in Host mode it takes the hint line's place): "Internet:", the address in a read-only box
-// to copy, and a note after it. Without a usable address the note takes the box's place and says why.
+// A tooltip's text, changed after the control was made (the tooltip keeps its own copy).
+static void set_tip(int id, const wchar_t* text) {
+    if (!g_tip) return;
+    TOOLINFOW ti{};
+    ti.cbSize = sizeof ti;
+    ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+    ti.hwnd = g_wnd;
+    ti.uId = (UINT_PTR)item(id);
+    ti.lpszText = (LPWSTR)text;
+    SendMessageW(g_tip, TTM_UPDATETIPTEXTW, 0, (LPARAM)&ti);
+}
+
+static wchar_t g_join_code[96];   // the code on show (the Copy button copies it)
+
+// The Internet line (in Host mode it takes the hint line's place). With a public address: "Join code:", the code
+// in a read-only box to copy and a Copy button (the address itself in the tooltip). Without one, hosting over the
+// internet cannot work from here: the line says to swap roles (the friend hosts, this PC joins).
 static void show_net() {
-    const wchar_t* note = L"asking your router...";
-    wchar_t ip[64] = {};
-    bool show_ip = false;
-    if (g_net_known) {
-        if (!g_net.ok) note = L"router did not say (see tooltip)";
-        else {
-            int kind = ds_upnp_classify(g_net.ip);
-            if (kind == DS_UPNP_ADDR_PUBLIC) {
-                MultiByteToWideChar(CP_UTF8, 0, g_net.ip, -1, ip, 64);
-                show_ip = true;
-                note = L"the game opens its ports (UPnP)";
-            } else if (kind == DS_UPNP_ADDR_SHARED) note = L"your provider shares one address: use Tailscale";
-            // the router's own outside address is a private one: another router (or the provider) is in front of it
-            else if (kind == DS_UPNP_ADDR_PRIVATE) note = L"behind a second router: use Tailscale";
-            else note = L"router did not say (see tooltip)";
-        }
-    }
-    SetWindowTextW(item(ID_COOP_NET), ip);
-    ShowWindow(item(ID_COOP_NET), show_ip ? SW_SHOW : SW_HIDE);
-    // the note sits right after the address, or right after "Internet:" when there is none
-    const int X = 112 + 54, W = 428 - (112 - 16) - 54, ipw = show_ip ? 104 : 0;
+    static const wchar_t* const tip_asking =
+        L"Asking your router for its internet address. With it, this line shows your join code: a friend over "
+        L"the internet picks Join and types it.";
+    static const wchar_t* const tip_none =
+        L"Your connection can't host over the internet. Ask your friend to host, then pick Join and type their "
+        L"code.\n\nWhy: your router did not answer (UPnP off or not supported), or your provider shares one address "
+        L"between many homes (CGNAT), or a second router is in front of yours. Other ways: forward TCP+UDP 36100 and "
+        L"UDP 3658 to this PC on your router by hand, or both of you use Tailscale and the friend types your "
+        L"Tailscale address (100.x.y.z).";
+    static wchar_t tip_code[640];
+    const int X = 112, RW = 428 - (112 - 16);   // the control column and its width
     RECT r;
     GetWindowRect(item(ID_COOP_NETLBL), &r);
     MapWindowPoints(nullptr, g_wnd, (POINT*)&r, 2);
-    SetWindowPos(item(ID_COOP_NETNOTE), nullptr, S(X + ipw), r.top, S(W - ipw), r.bottom - r.top,
-                 SWP_NOZORDER | SWP_NOACTIVATE);
-    SetWindowTextW(item(ID_COOP_NETNOTE), note);
+    const int top = r.top, h = r.bottom - r.top;
+    auto place = [&](int id, int x, int w) {
+        SetWindowPos(item(id), nullptr, S(x), top, S(w), h, SWP_NOZORDER | SWP_NOACTIVATE);
+    };
+    bool code = false, none = false;
+    if (g_net_known) {
+        if (g_net.ok && ds_upnp_classify(g_net.ip) == DS_UPNP_ADDR_PUBLIC) {
+            char c[96];
+            if (ds_joincode_encode(g_net.ip, c, sizeof c) == 1) MultiByteToWideChar(CP_UTF8, 0, c, -1, g_join_code, 96);
+            else MultiByteToWideChar(CP_UTF8, 0, g_net.ip, -1, g_join_code, 96);   // not expected: the address
+            wchar_t ip[64] = {};
+            MultiByteToWideChar(CP_UTF8, 0, g_net.ip, -1, ip, 64);
+            _snwprintf(tip_code, 639,
+                       L"Your join code: a friend over the internet picks Join and types it (spaces instead of dashes "
+                       L"are fine). It is your internet address, %ls, as four words. While the game runs it opens "
+                       L"TCP+UDP 36100 and UDP 3658 on your router by itself (UPnP or NAT-PMP) and closes them when it "
+                       L"ends. If the friend cannot connect: forward those ports to this PC by hand, or both of you use "
+                       L"Tailscale.", ip);
+            tip_code[639] = 0;
+            code = true;
+        } else none = true;   // no router answered, CGNAT, double NAT, a private outside address
+    }
+    SetWindowTextW(item(ID_COOP_NETLBL), code ? L"Join code:" : L"Internet:");
+    place(ID_COOP_NETLBL, X, code ? 56 : 52);
+    ShowWindow(item(ID_COOP_NETLBL), none ? SW_HIDE : SW_SHOW);
+    SetWindowTextW(item(ID_COOP_NET), code ? g_join_code : L"");
+    place(ID_COOP_NET, X + 58, 200);
+    ShowWindow(item(ID_COOP_NET), code ? SW_SHOW : SW_HIDE);
+    SetWindowTextW(item(ID_COOP_COPY), L"Copy");
+    ShowWindow(item(ID_COOP_COPY), code ? SW_SHOW : SW_HIDE);
+    // the note: right after "Internet:" while asking; the whole line when hosting cannot work (the full message
+    // is in its tooltip: the line has room for a short one only)
+    if (none) place(ID_COOP_NETNOTE, X, RW);
+    else place(ID_COOP_NETNOTE, X + 54, RW - 54);
+    SetWindowTextW(item(ID_COOP_NETNOTE),
+                   none ? L"Can't host over the internet: your friend hosts, you pick Join." : L"asking your router...");
+    ShowWindow(item(ID_COOP_NETNOTE), code ? SW_HIDE : SW_SHOW);
+    const wchar_t* tip = code ? tip_code : none ? tip_none : tip_asking;
+    for (int id : {ID_COOP_NETLBL, ID_COOP_NET, ID_COOP_NETNOTE, ID_COOP_COPY}) set_tip(id, tip);
+}
+
+// The join code on the clipboard (the Copy button).
+static void copy_join_code() {
+    size_t n = wcslen(g_join_code);
+    if (!n || !OpenClipboard(g_wnd)) return;
+    EmptyClipboard();
+    if (HGLOBAL m = GlobalAlloc(GMEM_MOVEABLE, (n + 1) * sizeof(wchar_t))) {
+        memcpy(GlobalLock(m), g_join_code, (n + 1) * sizeof(wchar_t));
+        GlobalUnlock(m);
+        if (!SetClipboardData(CF_UNICODETEXT, m)) GlobalFree(m);
+        else SetWindowTextW(item(ID_COOP_COPY), L"Copied");
+    }
+    CloseClipboard();
 }
 
 static void ask_net() {
@@ -649,15 +713,15 @@ static void update_coop() {
     if (br) sel = COOP_OFF;
     ShowWindow(item(ID_COOP_JOIN), sel == COOP_JOIN ? SW_SHOW : SW_HIDE);
     ShowWindow(item(ID_COOP_ADDR), sel == COOP_HOST ? SW_SHOW : SW_HIDE);
-    // Host: the Internet line takes the hint's place (the window has no room for both)
+    ShowWindow(item(ID_COOP_LANLBL), sel == COOP_HOST ? SW_SHOW : SW_HIDE);
+    // Host: the Internet line takes the hint's place (the window has no room for both); show_net shows its parts
     ShowWindow(item(ID_COOP_HINT), sel == COOP_HOST ? SW_HIDE : SW_SHOW);
-    ShowWindow(item(ID_COOP_NETLBL), sel == COOP_HOST ? SW_SHOW : SW_HIDE);
-    ShowWindow(item(ID_COOP_NETNOTE), sel == COOP_HOST ? SW_SHOW : SW_HIDE);
-    if (sel != COOP_HOST) ShowWindow(item(ID_COOP_NET), SW_HIDE);
+    if (sel != COOP_HOST)
+        for (int id : {ID_COOP_NETLBL, ID_COOP_NET, ID_COOP_NETNOTE, ID_COOP_COPY}) ShowWindow(item(id), SW_HIDE);
     // one short line (the window has no room for two); the details are in the tooltips
     const wchar_t* hint = L"Play with a friend: host your world or join theirs.";
     if (br) hint = L"Not with Boss rush: pick Normal to play co-op.";
-    else if (sel == COOP_JOIN) hint = L"Type the address the host's launcher shows.";
+    else if (sel == COOP_JOIN) hint = L"Type the join code the host's launcher shows.";
     else if (sel == COOP_HOST) {
         wstring a = local_addresses();   // asked again on each pick: a VPN or Wi-Fi may have come up since
         SetWindowTextW(item(ID_COOP_ADDR), a.empty() ? L"(no network found)" : a.c_str());
@@ -1430,24 +1494,29 @@ static void create_controls() {
         SendMessageW(c, CB_ADDSTRING, 0, (LPARAM)t);
     // the Join box and the host's addresses share the place right of the choice; update_coop shows one of them
     c = add(WC_EDITW, nullptr, WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, ID_COOP_JOIN, X + 156, y + 1, W - (X - L) - 156, 22,
-            L"The host's IPv4 address, e.g. 192.168.1.20 on the same network, or their Tailscale address (100.x.y.z); "
+            L"The host's join code (four words; spaces instead of dashes are fine), shown by their launcher. Or an "
+            L"IPv4 address: e.g. 192.168.1.20 on the same Wi-Fi / network, or their Tailscale address (100.x.y.z); "
             L"not IPv6. A name works too. Add :port only if the host's router forwards another outside port to 36100.");
     SendMessageW(c, EM_SETLIMITTEXT, 255, 0);
-    SendMessageW(c, EM_SETCUEBANNER, TRUE, (LPARAM)L"the host's address");
-    add(WC_EDITW, nullptr, WS_BORDER | ES_READONLY | ES_AUTOHSCROLL, ID_COOP_ADDR, X + 156, y + 1, W - (X - L) - 156, 22,
-        L"This PC's address(es): your friend picks Join and types one. The first is the usual one on a home "
-        L"network; a Tailscale / ZeroTier address works from anywhere. Click and Ctrl+C to copy. Over the "
-        L"internet: the Internet address below. The game opens its ports on your router by itself (UPnP).");
+    SendMessageW(c, EM_SETCUEBANNER, TRUE, (LPARAM)L"Join code or address");
+    // Host: "Same Wi-Fi:" and this PC's own address(es), for a friend on the same network
+    static const wchar_t* lan_tip =
+        L"This PC's address(es) on your own network: a friend on the same Wi-Fi / network picks Join and types one "
+        L"(the first is the usual one at home). A Tailscale / ZeroTier address works from anywhere. Click and Ctrl+C "
+        L"to copy. A friend over the internet types the join code below instead.";
+    add(L"STATIC", L"Same Wi-Fi:", SS_LEFT | SS_NOTIFY, ID_COOP_LANLBL, X + 156, y + 4, 62, 18, lan_tip);
+    add(WC_EDITW, nullptr, WS_BORDER | ES_READONLY | ES_AUTOHSCROLL, ID_COOP_ADDR, X + 156 + 64, y + 1,
+        W - (X - L) - 156 - 64, 22, lan_tip);
     y += 26;
     add(L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS, ID_COOP_HINT, X, y, W - (X - L), 18);   // one line
-    // Host only, in the hint's place (update_coop shows one or the other): the router's public address
+    // Host only, in the hint's place (update_coop shows one or the other): the join code made from the router's
+    // public address, and a Copy button; or, when hosting over the internet cannot work, the role swap (show_net)
     static const wchar_t* net_tip =
-        L"Your router's public address: a friend over the internet picks Join and types this. While the game runs "
-        L"it opens TCP+UDP 36100 and UDP 3658 on your router by itself (UPnP or NAT-PMP) and closes them when it "
-        L"ends. If your router has UPnP off or did not answer: forward those ports to this PC by hand, or both of "
-        L"you use Tailscale, which also works when your provider shares one address between many homes.";
+        L"Your join code, made from your router's internet address: a friend over the internet picks Join and types "
+        L"it. (show_net puts the tooltip for what the line shows in place of this one.)";
     add(L"STATIC", L"Internet:", SS_LEFT | SS_NOTIFY, ID_COOP_NETLBL, X, y, 52, 18, net_tip);
-    add(WC_EDITW, nullptr, ES_READONLY | ES_AUTOHSCROLL, ID_COOP_NET, X + 54, y, 100, 18, net_tip);
+    add(WC_EDITW, nullptr, ES_READONLY | ES_AUTOHSCROLL, ID_COOP_NET, X + 58, y, 200, 18, net_tip);
+    add(WC_BUTTONW, L"Copy", BS_PUSHBUTTON | WS_TABSTOP, ID_COOP_COPY, X + 262, y - 2, 50, 21, net_tip);   // show_net
     add(L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS | SS_NOTIFY, ID_COOP_NETNOTE, X + 54, y, W - (X - L) - 54, 18, net_tip);
     y += 22;
 
@@ -1556,6 +1625,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
             EnableWindow(item(ID_BRSOULS), checked(ID_GAME3));
             update_coop();
         } else if (id == ID_COOP && code == CBN_SELCHANGE) update_coop();
+        else if (id == ID_COOP_COPY && code == BN_CLICKED) copy_join_code();
         // to the Join box only once the choice is made (the list closed), not while arrowing through it
         else if (id == ID_COOP && code == CBN_CLOSEUP) {
             if (SendMessageW(item(ID_COOP), CB_GETCURSEL, 0, 0) == COOP_JOIN && IsWindowVisible(item(ID_COOP_JOIN)))

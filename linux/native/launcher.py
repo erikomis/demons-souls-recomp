@@ -76,7 +76,7 @@ DEFAULTS = {
     'gpu_clock': '800',        # Steam Deck: MHz or auto
     'lto': False,
     'coop': 'off',             # off | host | join (docs/COOP.md; not with boss rush)
-    'coop_join': '',           # Join: the host's address (DES_COOP_JOIN)
+    'coop_join': '',           # Join: the host's join code or address (DES_COOP_JOIN, passed as typed)
 }
 STEPS = ['deps', 'venv', 'game', 'decrypt', 'toolkit', 'lift', 'build']
 
@@ -99,22 +99,92 @@ def save_conf(c):
     os.replace(tmp, CONF)
 
 
+# Co-op join codes (project/ds_joincode.cpp, docs/COOP.md): the host's internet address as four words, one per
+# byte. The same list, in the same order, as WORDS in ds_joincode.cpp -- never reorder or change it, or a code
+# would mean another address to another version. Each word has its own first three letters.
+JOIN_WORDS = (
+    'acorn', 'actor', 'adult', 'album', 'alien', 'alley', 'amber', 'anchor', 'angel', 'ankle', 'apple', 'apron',
+    'arena', 'armor', 'arrow', 'atlas', 'attic', 'autumn', 'bacon', 'badge', 'bagel', 'baker', 'bamboo', 'banjo',
+    'barrel', 'basin', 'beach', 'berry', 'bison', 'blade', 'bloom', 'board', 'bonus', 'booth', 'bottle', 'bread',
+    'brick', 'bronze', 'brush', 'bubble', 'bucket', 'bugle', 'butter', 'cabin', 'cactus', 'camel', 'candle',
+    'carpet', 'castle', 'cedar', 'cello', 'chalk', 'cherry', 'chief', 'circle', 'clock', 'cobra', 'comet', 'copper',
+    'coral', 'cotton', 'cougar', 'crayon', 'cricket', 'crown', 'crystal', 'cuckoo', 'cupcake', 'curtain', 'daisy',
+    'dancer', 'delta', 'denim', 'desert', 'diamond', 'dinner', 'dolphin', 'donkey', 'dragon', 'dream', 'drum',
+    'eagle', 'earth', 'echo', 'eclipse', 'elbow', 'ember', 'emerald', 'engine', 'falcon', 'feather', 'fern',
+    'fiddle', 'finch', 'flame', 'flute', 'fog', 'forest', 'fossil', 'fox', 'frost', 'fudge', 'galaxy', 'garden',
+    'gecko', 'ghost', 'giant', 'ginger', 'glacier', 'globe', 'goat', 'gold', 'gorilla', 'grape', 'guitar', 'hammer',
+    'harbor', 'hawk', 'hazel', 'helmet', 'hero', 'hippo', 'hockey', 'honey', 'hornet', 'hotel', 'husky', 'iceberg',
+    'igloo', 'indigo', 'island', 'ivory', 'jacket', 'jaguar', 'jelly', 'jewel', 'jigsaw', 'jungle', 'kayak',
+    'kettle', 'kite', 'koala', 'ladder', 'lagoon', 'lake', 'lantern', 'lemon', 'leopard', 'lettuce', 'lily', 'lion',
+    'lizard', 'lobster', 'lotus', 'magnet', 'mango', 'maple', 'marble', 'meadow', 'melon', 'mirror', 'mitten',
+    'monkey', 'moon', 'motor', 'muffin', 'mushroom', 'nectar', 'needle', 'nest', 'noodle', 'nutmeg', 'oak', 'oasis',
+    'ocean', 'olive', 'onion', 'orbit', 'orchid', 'otter', 'owl', 'oyster', 'paddle', 'panda', 'paper', 'parrot',
+    'peach', 'pebble', 'pencil', 'pepper', 'piano', 'pickle', 'pigeon', 'pillow', 'pirate', 'planet', 'plum',
+    'pocket', 'polar', 'pony', 'poppy', 'potato', 'prism', 'puffin', 'pumpkin', 'puzzle', 'quail', 'quilt', 'rabbit',
+    'radar', 'rainbow', 'raven', 'rhino', 'ribbon', 'river', 'robin', 'rocket', 'rose', 'ruby', 'saddle', 'salmon',
+    'sandal', 'saturn', 'scarf', 'seal', 'shark', 'shell', 'silver', 'sketch', 'sled', 'snail', 'spider', 'spoon',
+    'squid', 'statue', 'stone', 'sugar', 'summer', 'sunset', 'swan', 'tablet', 'tango', 'temple', 'thunder', 'tiger',
+    'tomato', 'topaz', 'torch', 'tulip', 'turtle', 'umbrella', 'unicorn', 'valley', 'velvet', 'violin', 'vulture',
+)
+
+
+def joincode_encode(ip):
+    """'a.b.c.d' -> 'word-word-word-word' (ds_joincode_encode); '' when ip is not an IPv4 address."""
+    p = (ip or '').split('.')
+    if len(p) != 4 or not all(x.isdigit() and x.isascii() and int(x) <= 255 for x in p):
+        return ''
+    return '-'.join(JOIN_WORDS[int(x)] for x in p)
+
+
+def joincode_decode(text):
+    """As ds_joincode_decode: (1, 'a.b.c.d') when text is a code (any case; words separated by '-', ' ', '_' or
+    ','; a word may be its first three letters or more), (0, '') when it is not one (an address or a host name --
+    anything with a '.', digit or ':', or four words of which fewer than three are code words: the game uses it as
+    it is), (-1, '') when three of four words are code words and one is not (a typo)."""
+    words, cur = [], ''
+    for ch in list(text or '') + [None]:     # None: the end, which closes the last word
+        if ch and ch.isascii() and ch.isalpha():
+            if len(words) == 4 or len(cur) >= 15:      # five words or a long one: not a code
+                return 0, ''
+            cur += ch.lower()
+            continue
+        if ch and ch not in '- _,\t':           # a digit, '.', ':' or the like: an address or a host name
+            return 0, ''
+        if cur:
+            words.append(cur)
+            cur = ''
+    if len(words) != 4:
+        return 0, ''
+    idx = [next((i for i, full in enumerate(JOIN_WORDS) if len(w) >= 3 and full.startswith(w)), -1) for w in words]
+    known = sum(i >= 0 for i in idx)
+    if known < 4:   # three code words and one that is not: a typo; fewer: a host name of four words
+        return (-1, '') if known >= 3 else (0, '')
+    return 1, '.'.join(str(i) for i in idx)
+
+
 def coop_on(c):
     """Co-op is on unless Boss rush is the game: the two do not mix, and play.sh ignores DES_COOP with boss rush."""
     return c['coop'] in ('host', 'join') and c['game'] != 'bossrush'
 
 
 def coop_problem(c):
-    """Why Join cannot start with this address (None: it can). One address, as the Windows launcher checks:
-    not empty, no spaces, no commas."""
+    """Why Join cannot start with what is in the box (None: it can): a join code (spaces between its words are
+    fine, the game reads it, ds_coop.cpp) or one address, as the Windows launcher checks: not empty, no commas or
+    semicolons (a list), no spaces in an address."""
     if not coop_on(c) or c['coop'] != 'join':
         return None
     host = (c['coop_join'] or '').strip()
     if not host:
-        return ("Co-op: Join needs the host's address.\n\nType it in the box next to Co-op. The host's launcher "
+        return ("Co-op: Join needs the host's join code.\n\nType it in the box next to Co-op. The host's launcher "
                 "shows it when Co-op is set to Host.")
-    if any(ch.isspace() or ch == ',' for ch in host):
-        return "Co-op: give one address for the host, without spaces or commas:\n\n" + host
+    if ',' in host or ';' in host:
+        return "Co-op: give one join code or address for the host, without commas or semicolons:\n\n" + host
+    rc, _ = joincode_decode(host)
+    if rc < 0:
+        return ("Co-op: That join code has a word that isn't one of the code words: check the spelling.\n\n"
+                + host)
+    if rc == 0 and any(ch.isspace() for ch in host):
+        return "Co-op: give one address for the host, without spaces:\n\n" + host
     return None
 
 
@@ -271,7 +341,7 @@ def addr_class(ip):
 
 
 def router_external_ip(timeout=3.0):
-    """The router's outside (public) IPv4, which a friend over the internet types into Join: UPnP IGD, else
+    """The router's outside (public) IPv4, which the join code spells for a friend over the internet: UPnP IGD, else
     NAT-PMP; '' when no router answers. Blocks for a few seconds at most: run it off Tk's thread."""
     try:
         return _router_ip_upnp(timeout) or _router_ip_natpmp(min(timeout, 1.0))
@@ -279,17 +349,18 @@ def router_external_ip(timeout=3.0):
         return ''
 
 
+ROLE_SWAP = ("Your connection can't host over the internet. Ask your friend to host, then pick Join and type "
+             "their code.")
+
+
 def internet_text(ip):
-    """The Co-op row's internet part for router_external_ip()'s answer, with the same warnings the game prints
-    when it opens the ports (ds_upnp.cpp)."""
-    cls = addr_class(ip)
-    if cls == 'public':
-        return 'Internet: ' + ip
-    if cls == 'shared':
-        return 'Internet: none (your provider shares one address, CGNAT): use Tailscale'
-    if cls == 'private':
-        return 'Internet: none (your router is behind another router): forward the ports there too, or use Tailscale'
-    return 'Internet: the router did not say (UPnP may be off): forward the ports by hand, or use Tailscale'
+    """The Co-op row's internet part for router_external_ip()'s answer: the join code for a public address, else
+    the role swap -- no router answered (UPnP off, or none), the provider shares one address (CGNAT, 100.64/10)
+    or the router is behind another one (a private outside address): a friend cannot reach this host, but this
+    player can join theirs (only the host needs open ports)."""
+    if addr_class(ip) == 'public':
+        return 'Join code: ' + joincode_encode(ip)
+    return ROLE_SWAP
 
 
 def play_env(c):
@@ -561,7 +632,8 @@ def main_window(steam=False):
     ttk.Label(opts, text='Character name').grid(row=row, column=0, sticky='w', pady=2)
     ttk.Entry(opts, textvariable=v['name'], width=24).grid(row=row, column=1, sticky='w')
     row += 1
-    # Co-op (docs/COOP.md): Host shows this machine's addresses where Join has the box for the host's address.
+    # Co-op (docs/COOP.md): Host shows the join code and this machine's addresses where Join has the box for the
+    # host's join code (or address: the game turns a code back into the address, ds_coop.cpp).
     ttk.Label(opts, text='Co-op').grid(row=row, column=0, sticky='w', pady=2)
     cr = ttk.Frame(opts)
     cr.grid(row=row, column=1, sticky='we')
@@ -569,10 +641,10 @@ def main_window(steam=False):
                    for val, txt in (('off', 'Off'), ('host', 'Host'), ('join', 'Join'))]
     for rb in coop_radios:
         rb.pack(side='left', padx=(0, 10))
-    coop_join = ttk.Entry(cr, textvariable=v['coop_join'], width=28)    # the host's IPv4 address or name[:port]
+    coop_join = ttk.Entry(cr, textvariable=v['coop_join'], width=34)    # the host's join code, or address[:port]
     coop_info = ttk.Label(cr, text='')      # Host: this machine's addresses (selectable text would need an Entry)
     row += 1
-    coop_net = ttk.Label(opts, text='')     # Host: the router's outside address, for a friend over the internet
+    coop_net = ttk.Label(opts, text='', wraplength=440, justify='left')   # Host: the join code, or the role swap
     coop_net.grid(row=row, column=1, sticky='w')
     row += 1
     coop_hint = ttk.Label(opts, text='', foreground='#555')
@@ -594,7 +666,7 @@ def main_window(steam=False):
             coop_net.configure(text=net['text'])
             return
         net['asking'] = True
-        coop_net.configure(text='Internet: asking the router...')
+        coop_net.configure(text='Join code: asking the router...')
 
         def worker():
             text = internet_text(router_external_ip())
@@ -618,7 +690,7 @@ def main_window(steam=False):
             coop_join.pack_forget()
         if c == 'host' and not rush:
             ips = local_ipv4()
-            coop_info.configure(text='This computer: ' + ', '.join(ips) if ips else 'This computer is not on a network')
+            coop_info.configure(text='Same Wi-Fi: ' + ', '.join(ips) if ips else 'This computer is not on a network')
             coop_info.pack(side='left', padx=(6, 0))
             ask_internet()
             coop_net.grid()
@@ -629,8 +701,8 @@ def main_window(steam=False):
                             ('Over the internet: forward TCP+UDP 36100 and UDP 3658, or use Tailscale'
                              if os.environ.get('DES_COOP_UPNP', '').startswith('0') else
                              'The game opens its ports on your router by itself (UPnP)') if c == 'host' else
-                            'Nothing to open on your side: only the host needs the ports.' if c == 'join' else
-                            'Play together: one of you hosts, the other joins with the host\'s address.')
+                            'Join code or address (e.g. amber-tiger-lake-moon)' if c == 'join' else
+                            'Play together: one of you hosts, the other joins with the host\'s join code.')
     update_coop()
     v['coop'].trace_add('write', update_coop)
     v['game'].trace_add('write', update_coop)
