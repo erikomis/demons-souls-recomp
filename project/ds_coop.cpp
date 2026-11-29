@@ -26,6 +26,14 @@
 #endif
 
 extern "C" unsigned long long ps3_qpc_us(void);
+/* ds_coop_server.cpp: the host's built-in server and the guest's line to it (launcher Host / Join) */
+extern "C" int ds_coop_server_start(int port);
+extern "C" void ds_coop_server_set_key(const unsigned char* p, unsigned n);
+extern "C" void ds_coop_server_set_pos(int blk, const float* xyz);
+extern "C" int ds_coop_client_start(const char* server);
+extern "C" int ds_coop_client_host_name(char* out, unsigned cap, unsigned ms);
+extern "C" int ds_coop_client_info(unsigned char* key, unsigned cap, unsigned* key_len, unsigned* ver,
+                                   int* blk, float* xyz, unsigned* age_ms);
 
 namespace {
 int g_mode = -1;          /* 0 off, 1 host, 2 guest */
@@ -36,15 +44,99 @@ unsigned g_last_n = 0;
 unsigned long long g_next_us = 0;
 unsigned long long g_key_mtime = 0;    /* guest: the key file's time when it was last used */
 int g_join_state = 0;                  /* guest: 0 waiting, 1 join called (rc 1), 2 failed (retry) */
+int g_net = 0;                         /* 1: key and position go through the host's game (Host / Join), not files */
+
+/* Host / Join from the launcher (no DES_COOP_MAILBOX): the host's game is the server, so it has to listen
+ * before the runtime's own client connects to it during boot -- this runs when the program starts. The guest
+ * opens its line to the host's game (PSNR_SERVER) at the same time. Dev runs set DES_COOP_MAILBOX and keep the
+ * files and their own test server. */
+struct NetStart {
+    NetStart()
+    {
+        const char* m = getenv("DES_COOP");
+        const char* d = getenv("DES_COOP_MAILBOX");
+        if (!m || !*m || (d && *d)) return;
+        const char* srv = getenv("PSNR_SERVER");
+        if (m[0] == 'h' || m[0] == 'H') {
+            int port = 36100;
+            if (srv && strchr(srv, ':')) port = atoi(strchr(srv, ':') + 1);
+            if (!ds_coop_server_start(port))
+                fprintf(stderr, "[coop] could not start the co-op server on port %d: is another copy hosting?\n", port);
+        } else if (m[0] == 'g' || m[0] == 'G' || m[0] == 'j' || m[0] == 'J') {
+            ds_coop_client_start(srv);
+            unique_name();
+        }
+#ifdef _WIN32
+        _putenv_s("PSNR_RECONNECT", "1");   /* the runtime keeps trying the server: the host may start later */
+#else
+        setenv("PSNR_RECONNECT", "1", 1);
+#endif
+    }
+
+    /* Two players with the same online name (both left at a default, two Steam Decks' "deck") are one player to
+     * the game: the guest joined and dropped every 15 s in that test. The game reads its own name once, early in
+     * boot, so it has to be settled here, before main: if the host's game is up, ask its name and add "-2" to ours
+     * when they match; if it is not up yet (the guest started first), add "-2" anyway -- a renamed guest is
+     * harmless, a clash is not. The same rules as np_psnr.c clean_online_id: 3-16 letters, digits, '-' and '_',
+     * starting with a letter; else the OS login name. */
+    static void unique_name()
+    {
+        char host[64] = "";
+        const int known = ds_coop_client_host_name(host, sizeof host, 2000) && host[0];
+        /* read past the runtime's getenv cache (it keeps the first answer it sees, and the rename below must be
+         * what np_psnr_setup reads later) */
+        static char env[3][128];
+        const char* names[3] = { "PS3_NP_ONLINE_ID", "USERNAME", "USER" };
+        const char* cand[3];
+        for (int i = 0; i < 3; i++) {
+#ifdef _WIN32
+            const DWORD n = GetEnvironmentVariableA(names[i], env[i], sizeof env[i]);
+            cand[i] = n && n < sizeof env[i] ? env[i] : nullptr;
+#else
+            const char* v = getenv(names[i]);
+            cand[i] = v ? (snprintf(env[i], sizeof env[i], "%s", v), env[i]) : nullptr;
+#endif
+        }
+        char mine[17] = "";
+        for (int i = 0; i < 3 && !mine[0]; i++) {
+            int n = 0;
+            for (const char* c = cand[i]; c && *c && n < 16; c++)
+                if ((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || *c == '-' || *c == '_')
+                    mine[n++] = *c;
+            mine[n] = 0;
+            if (n < 3 || !((mine[0] >= 'a' && mine[0] <= 'z') || (mine[0] >= 'A' && mine[0] <= 'Z'))) mine[0] = 0;
+        }
+        if (!mine[0]) strcpy(mine, "PS3Player");   /* np_psnr_setup's own last resort */
+        if (known && strcmp(mine, host)) return;
+        mine[14] = 0;
+        strcat(mine, "-2");
+        if (known) fprintf(stderr, "[coop] the host is also \"%s\": joining as \"%s\"\n", host, mine);
+        else fprintf(stderr, "[coop] the host's game is not up yet: joining as \"%s\" so the names cannot clash\n", mine);
+#ifdef _WIN32
+        _putenv_s("PS3_NP_ONLINE_ID", mine);
+#else
+        setenv("PS3_NP_ONLINE_ID", mine, 1);
+#endif
+    }
+} g_net_start;
 
 void init()
 {
     if (g_mode >= 0) return;
     const char* m = getenv("DES_COOP");
-    g_mode = !m || !*m ? 0 : (m[0] == 'h' || m[0] == 'H') ? 1 : (m[0] == 'g' || m[0] == 'G') ? 2 : 0;
+    g_mode = !m || !*m ? 0 : (m[0] == 'h' || m[0] == 'H') ? 1
+           : (m[0] == 'g' || m[0] == 'G' || m[0] == 'j' || m[0] == 'J') ? 2 : 0;   /* "join" = guest */
     const char* a = getenv("DES_COOP_AUTO");
     g_auto = a && *a == '1';
     const char* d = getenv("DES_COOP_MAILBOX");
+    g_net = !(d && *d);
+    if (g_net) {
+        g_auto = 1;
+        if (g_mode)
+            fprintf(stderr, "[coop] %s, %s\n", g_mode == 1 ? "host (Host / Join: this game is the server)" : "guest",
+                    g_mode == 1 ? "waiting for a player to join" : getenv("PSNR_SERVER") ? getenv("PSNR_SERVER") : "(no host address)");
+        return;
+    }
     if (d && *d) g_dir = d;
     else {
         const char* h = getenv("PS3_HDD0_ROOT");
@@ -120,7 +212,14 @@ extern "C" int coop_poll(void)
     g_next_us = t + 3000000ull;
     { int hb = -1;      /* not while the host is known to be in another map (see "Following the host") */
       if (host_fresh(&hb, 0) && g_guest_blk >= 0 && !same_map(hb, g_guest_blk)) return 0; }
-    const unsigned long long ft = file_time(key_path());
+    unsigned long long ft;
+    if (g_net) {
+        unsigned v = 0;
+        ds_coop_client_info(0, 0, 0, &v, 0, 0, 0);
+        ft = v;
+        if (!v) g_key_mtime = 0;   /* line to the host down: the same key counts as new once it is back */
+    }
+    else ft = file_time(key_path());
     if (!ft) return 0;
     if (ft != g_key_mtime) { g_key_mtime = ft; g_join_state = 0; }
     return g_join_state != 1;
@@ -132,6 +231,11 @@ extern "C" void coop_export(const unsigned char* p, unsigned n, unsigned room_hi
     if (n == g_last_n && !memcmp(p, g_last, n)) return;
     memcpy(g_last, p, n);
     g_last_n = n;
+    if (g_net) {
+        ds_coop_server_set_key(p, n);
+        fprintf(stderr, "[coop] host key ready: %u bytes, room %08X%08X\n", n, room_hi, room_lo);
+        return;
+    }
     const std::string fin = key_path(), tmp = fin + ".tmp";
     FILE* f = fopen(tmp.c_str(), "wb");
     if (!f) { fprintf(stderr, "[coop] cannot write %s\n", tmp.c_str()); return; }
@@ -149,6 +253,12 @@ extern "C" void coop_export(const unsigned char* p, unsigned n, unsigned room_hi
 /* the host's key bytes, or 0 when there are none yet */
 extern "C" unsigned coop_import(unsigned char* p, unsigned cap)
 {
+    if (g_net) {
+        unsigned n = 0, v = 0;
+        ds_coop_client_info(p, cap, &n, &v, 0, 0, 0);
+        if (!v || !n) fprintf(stderr, "[coop] no host key yet (the host's game has not made its session)\n");
+        return v ? n : 0;
+    }
     FILE* f = fopen(key_path().c_str(), "rb");
     if (!f) { fprintf(stderr, "[coop] no host key yet (%s)\n", key_path().c_str()); return 0; }
     unsigned n = 0;
@@ -172,6 +282,7 @@ extern "C" void coop_host_pos(int blk, const float* xyz)
     const unsigned long long t = ps3_qpc_us();
     if (g_mode != 1 || t < next) return;
     next = t + 250000ull;
+    if (g_net) { ds_coop_server_set_pos(blk, xyz); return; }
     const std::string fin = g_dir + COOP_SEP "host_pos.txt", tmp = fin + ".tmp";
     FILE* f = fopen(tmp.c_str(), "w");
     if (!f) return;
@@ -198,6 +309,16 @@ unsigned long long g_lost_us = 0;       /* when the script said the session was 
 /* the host's block and position, when the host wrote them within the last 4 seconds */
 int host_fresh(int* blk, float* xyz)
 {
+    if (g_net) {
+        unsigned age = 0;
+        float v[3];
+        int b = -1;
+        ds_coop_client_info(0, 0, 0, 0, &b, v, &age);
+        if (b < 0 || age > 4000) return 0;
+        *blk = b;
+        if (xyz) memcpy(xyz, v, sizeof v);
+        return 1;
+    }
     const std::string p = g_dir + COOP_SEP "host_pos.txt";
 #ifdef _WIN32
     WIN32_FILE_ATTRIBUTE_DATA a;
@@ -269,6 +390,7 @@ extern "C" int coop_guest_host_pos(int* blk, float* xyz)
     }
     if (g_join_state != 1) return 0;
     next = t + 250000ull;
+    if (g_net) return host_fresh(blk, xyz);
     FILE* f = fopen((g_dir + COOP_SEP "host_pos.txt").c_str(), "r");
     if (!f) return 0;
     const int n = fscanf(f, "%d %f %f %f", blk, &xyz[0], &xyz[1], &xyz[2]);

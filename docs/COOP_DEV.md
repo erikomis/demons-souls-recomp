@@ -274,3 +274,75 @@ which runs Linux: the same DemonsSoulsRecomp.exe through Proton (UMU-Proton 11, 
 Do step 3 **before** building. When the patch differs from what was applied, BUILD re-applies it and overwrites
 any edit that is not in it. That is how the session-create edit was lost once. Run the tool from the repo root;
 its working files (lifted game code) are git-ignored and must never be committed.
+
+## Host / Join from the launcher (2026-11-28)
+
+The player-facing guide is [COOP.md](COOP.md). The launcher's *Co-op: Host / Join* sets `DES_COOP=host|join` and,
+for join, `DES_COOP_JOIN=<address>[:port]`; PLAY.bat, linux/play.sh, linux/native/play.sh and mac/play.sh turn
+that into the switches
+above (game_coop from make_coop.py, saves in `coop/gamedata` copied from `gamedata/` the first time,
+`PS3_NET_ONLINE=1 DES_COOP_AUTO=1`, `PSNR_SERVER` = 127.0.0.1 for the host or the join address,
+`PS3_NP_ONLINE_ID` from the launcher's name, no `PS3_NP_STRICT_OFFLINE`). Boss rush wins when both are set.
+
+- **Net mode = `DES_COOP_MAILBOX` unset.** That is what the play scripts do; the dev runners set it and keep the
+  mailbox files and mini_psnr.py as before. In net mode (ds_coop.cpp, `g_net`) the host's game is the server and
+  the key and position go over the network, so the two players need no shared folder and nothing but the game.
+  The server has to listen before the runtime's own psnr client connects during boot, so it is started from a
+  static constructor (`NetStart`) when the program starts, on port 36100 or the port in `PSNR_SERVER`; the guest
+  starts its client to `PSNR_SERVER` there too. `DES_COOP_AUTO` is forced on.
+- **project/ds_coop_server.cpp** is a C++ port of tools/coop/mini_psnr.py (HELLO, heartbeats, UDP probes, rooms,
+  members, room data and messages; no scores or relay), running in threads inside the host's game, plus one
+  message for co-op:
+  - `COOP_GET` (0x40): `req u32`
+  - `COOP_INFO` (0xC0): `req u32 | key version u32 | key len u16 | key | have pos u8 | block s32 | x f32 | y f32 |
+    z f32 | pos age ms u32 | host name blob`, all big-endian, floats as their IEEE bits. The host name is the
+    online name the host's own game said HELLO with, empty until it has. The key version starts at a random
+    number in each run of the host's game (so a restarted host's session cannot look like the old one); 0 means
+    no key yet.
+
+  The host's port hands its key and position to the server in memory (`ds_coop_server_set_key` / `_set_pos`) where
+  the dev runs wrote host_key.bin / host_pos.txt. The guest's client thread asks four times a second and keeps the
+  last answer; a position is only used while it is under 4 s old, as with the file.
+- **Names.** Before main, the guest asks the host's name (COOP_INFO, up to 2 s) and adds `-2` to its own (cut to
+  14 characters) when they match, or when the host's game is not up yet. Name rule as np_psnr.c: 3-16 letters,
+  digits, `-`, `_`, starting with a letter; else the OS user name; else `PS3Player`.
+- **Start-up never waits on the server.** In co-op ds_coop.cpp sets `PSNR_RECONNECT=1` (host and guest): the
+  runtime's psnr client makes its first connection on a background thread and keeps retrying, so a guest started
+  before the host boots normally and joins once the host's game is up.
+- **The host at 127.0.0.1.** The host reaches its own server over loopback, so the server records, and hands the
+  guest, the host's P2P endpoint as 127.0.0.1. `np_psnr_fix_peer_ip` (ps3recomp libs/network/np_psnr.c), called
+  from `parse_member` in sceNpMatching2.c, replaces a 127.x peer address with the server address this client
+  connected to, which for the guest is the host's real address. Two copies on one PC (both 127.0.0.1) are left
+  as they are.
+- **Ports.** The host needs TCP + UDP 36100 (the server) and UDP 3658 (the game's P2P port) reachable; the guest
+  only connects out. LAN works as it is; over the internet a port forward or a VPN such as Tailscale.
+- **Self-test.** The same checks as mini_psnr.py, plus COOP_GET, against a native build of the server:
+
+  ```
+  clang++ -std=c++17 -DDS_COOP_SERVER_MAIN project/ds_coop_server.cpp -lpthread -o /tmp/ds_coop_server
+  PSNR_SELFTEST_CMD=/tmp/ds_coop_server python3 tools/coop/psnr_selftest.py
+  ```
+
+  It should end with `PASS: 60 checks` (2026-11-28, Linux). `/tmp/ds_coop_server --client host[:port]` prints
+  what a running host's game answers to COOP_GET, for checking a connection by hand.
+- **The host's game is always user 1** on its server (the first HELLO from 127.0.0.1), whoever connects first;
+  others count from 2. `COOP_TEST_HOST_ID=<n>` (dev) changes that.
+- **Tested (2026-11-28, RTX 3070 PC, two copies of the Windows build through Proton, headless, 60 fps, a copy of
+  one save in each):** net mode only, the guest joining through the PC's LAN address (so the 127.0.0.1 fix is
+  used), 330-390 s per run. Before both copies are in 1-1 the guest joins and leaves a few times, as with the
+  mailbox; then:
+  - host first, names Host1 / Guest1: one join that holds to the end, Guest1 in body form beside the host (frame dump);
+  - guest started 60 s before the host: its first connection waits in the background, connects when the host's
+    game is up, and the join holds;
+  - both named Slayer, host first: the guest asks, joins as `Slayer-2`, holds; guest first: joins as `Slayer-2`
+    without asking, holds;
+  - the host forced to user 2 (`COOP_TEST_HOST_ID=2`), host first: holds.
+  - Two runs that did not hold, both before fixes now in: same names before the `-2` rule (the guest's own game
+    still called itself Slayer while the server said "Slayer 2": joined and left every 15 s), and one run with the
+    guest first, as user 1, named Slayer-2 against Slayer (joined and left every 6 s to the end; the same setup
+    held in a later run, and the guest can no longer be user 1). Not explained: no Lua prints in that run.
+
+  Before this mode, the mailbox build was tested between this PC (host) and a MacBook (guest) on the LAN: join,
+  stay and follow to the Shrine of Storms. Not tested yet: net mode between two machines, real Windows, the
+  internet (port forward or VPN), the native Linux build, any launcher's window (the Windows launcher compiles and
+  links; the Mac one has not been built).

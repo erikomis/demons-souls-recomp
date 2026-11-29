@@ -29,6 +29,7 @@ import json
 import os
 import shlex
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -73,6 +74,8 @@ DEFAULTS = {
     'god': False,
     'gpu_clock': '800',        # Steam Deck: MHz or auto
     'lto': False,
+    'coop': 'off',             # off | host | join (docs/COOP.md; not with boss rush)
+    'coop_join': '',           # Join: the host's address (DES_COOP_JOIN)
 }
 STEPS = ['deps', 'venv', 'game', 'decrypt', 'toolkit', 'lift', 'build']
 
@@ -95,6 +98,58 @@ def save_conf(c):
     os.replace(tmp, CONF)
 
 
+def coop_on(c):
+    """Co-op is on unless Boss rush is the game: the two do not mix, and play.sh ignores DES_COOP with boss rush."""
+    return c['coop'] in ('host', 'join') and c['game'] != 'bossrush'
+
+
+def coop_problem(c):
+    """Why Join cannot start with this address (None: it can). One address, as the Windows launcher checks:
+    not empty, no spaces, no commas."""
+    if not coop_on(c) or c['coop'] != 'join':
+        return None
+    host = (c['coop_join'] or '').strip()
+    if not host:
+        return ("Co-op: Join needs the host's address.\n\nType it in the box next to Co-op. The host's launcher "
+                "shows it when Co-op is set to Host.")
+    if any(ch.isspace() or ch == ',' for ch in host):
+        return "Co-op: give one address for the host, without spaces or commas:\n\n" + host
+    return None
+
+
+def local_ipv4():
+    """This machine's IPv4 addresses, for the host to tell the other player: no loopback, and no 169.254 (a
+    self-assigned address when there is no network, which nobody else can reach). From `ip -4 -o addr`; without
+    it, the address a UDP socket would send from (connect() sends nothing) and what the host name resolves to."""
+    out = []
+
+    def add(ip):
+        if ip and not ip.startswith('127.') and not ip.startswith('169.254.') and ip != '0.0.0.0' and ip not in out:
+            out.append(ip)
+    try:
+        r = subprocess.run(['ip', '-4', '-o', 'addr', 'show', 'up'], stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, text=True, timeout=2)
+        for line in r.stdout.splitlines():
+            f = line.split()
+            if 'inet' in f[:-1]:
+                add(f[f.index('inet') + 1].split('/')[0])
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        pass
+    if not out:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u:
+                u.connect(('8.8.8.8', 80))
+                add(u.getsockname()[0])
+        except OSError:
+            pass
+        try:
+            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+                add(info[4][0])
+        except OSError:
+            pass
+    return out
+
+
 def play_env(c):
     """The environment play.sh gets for these settings (the launcher's own process environment plus these)."""
     e = dict(os.environ)
@@ -103,7 +158,7 @@ def play_env(c):
     e['DES_FULLSCREEN'] = '1' if c['fullscreen'] else '0'
     e['DES_MOVIES'] = '1' if c['movies'] else '0'
     e['DES_ASYNC_SHADERS'] = '1' if c['async_shaders'] else '0'
-    for k in ('DES_GAME', 'DES_BOSS_RUSH', 'DES_BR_SOULS', 'DES_SKIP_INTRO', 'DES_GOD'):
+    for k in ('DES_GAME', 'DES_BOSS_RUSH', 'DES_BR_SOULS', 'DES_SKIP_INTRO', 'DES_GOD', 'DES_COOP', 'DES_COOP_JOIN'):
         e.pop(k, None)
     if c['game'] == 'bossrush':
         e['DES_BOSS_RUSH'] = '1'
@@ -115,6 +170,12 @@ def play_env(c):
         e['DES_SKIP_INTRO'] = '1'
     if c['god']:
         e['DES_GOD'] = '1'
+    # Co-op: play.sh makes game_coop and its saves (coop/); Host runs the matchmaking server in this game, Join
+    # connects to the host's address.
+    if coop_on(c):
+        e['DES_COOP'] = c['coop']
+        if c['coop'] == 'join' and (c['coop_join'] or '').strip():
+            e['DES_COOP_JOIN'] = c['coop_join'].strip()
     if DECK:
         e['DES_GPU_CLOCK'] = c['gpu_clock'] or '800'
     return e
@@ -124,6 +185,10 @@ def play_now(c):
     """--play: start the game with the saved settings, no window."""
     if not os.access(EXE, os.X_OK):
         print('The native build is not there yet: run linux/native/install.sh first.')
+        return 1
+    bad = coop_problem(c)
+    if bad:
+        print(bad)
         return 1
     return subprocess.call(['bash', PLAY], cwd=ROOT, env=play_env(c))
 
@@ -331,6 +396,8 @@ def main_window(steam=False):
         'god': tk.BooleanVar(value=conf['god']),
         'gpu_clock': tk.StringVar(value=conf['gpu_clock']),
         'lto': tk.BooleanVar(value=conf['lto']),
+        'coop': tk.StringVar(value=conf['coop'] if conf['coop'] in ('off', 'host', 'join') else 'off'),
+        'coop_join': tk.StringVar(value=conf['coop_join']),
     }
     row = 0
     ttk.Label(opts, text='Frame rate').grid(row=row, column=0, sticky='w', pady=2)
@@ -352,6 +419,46 @@ def main_window(steam=False):
     ttk.Label(opts, text='Character name').grid(row=row, column=0, sticky='w', pady=2)
     ttk.Entry(opts, textvariable=v['name'], width=24).grid(row=row, column=1, sticky='w')
     row += 1
+    # Co-op (docs/COOP.md): Host shows this machine's addresses where Join has the box for the host's address.
+    ttk.Label(opts, text='Co-op').grid(row=row, column=0, sticky='w', pady=2)
+    cr = ttk.Frame(opts)
+    cr.grid(row=row, column=1, sticky='we')
+    coop_radios = [ttk.Radiobutton(cr, text=txt, value=val, variable=v['coop'])
+                   for val, txt in (('off', 'Off'), ('host', 'Host'), ('join', 'Join'))]
+    for rb in coop_radios:
+        rb.pack(side='left', padx=(0, 10))
+    coop_join = ttk.Entry(cr, textvariable=v['coop_join'], width=28)    # the host's IPv4 address or name[:port]
+    coop_info = ttk.Label(cr, text='')      # Host: this machine's addresses (selectable text would need an Entry)
+    row += 1
+    coop_hint = ttk.Label(opts, text='', foreground='#555')
+    coop_hint.grid(row=row, column=1, sticky='w')
+    row += 1
+
+    def update_coop(*_):
+        """The Co-op row: the address box for Join, this machine's addresses for Host, and a line under them.
+        Boss rush greys it out, as play.sh ignores co-op then."""
+        c = v['coop'].get()
+        rush = v['game'].get() == 'bossrush'
+        for rb in coop_radios:
+            rb.state(['disabled'] if rush else ['!disabled'])
+        coop_join.state(['disabled'] if rush else ['!disabled'])
+        if c == 'join':
+            coop_join.pack(side='left', padx=(6, 0))
+        else:
+            coop_join.pack_forget()
+        if c == 'host' and not rush:
+            ips = local_ipv4()
+            coop_info.configure(text='This computer: ' + ', '.join(ips) if ips else 'This computer is not on a network')
+            coop_info.pack(side='left', padx=(6, 0))
+        else:
+            coop_info.pack_forget()
+        coop_hint.configure(text='Not with Boss rush: pick another game to play co-op.' if rush else
+                            'Over the internet: forward TCP+UDP 36100 and UDP 3658, or use Tailscale' if c == 'host' else
+                            'Nothing to open on your side: only the host needs the ports.' if c == 'join' else
+                            'Play together: one of you hosts, the other joins with the host\'s address.')
+    update_coop()
+    v['coop'].trace_add('write', update_coop)
+    v['game'].trace_add('write', update_coop)
     for key, txt in (('fullscreen', 'Start in fullscreen (F11 or Alt+Enter switches in the game)'),
                      ('movies', 'Play movies'),
                      ('async_shaders', 'Compile new shaders in the background (brief pop-in instead of a stutter)'),
@@ -478,6 +585,10 @@ def main_window(steam=False):
             return
         if not os.access(EXE, os.X_OK):
             return open_installer()
+        bad = coop_problem(current())
+        if bad:
+            messagebox.showerror('Demon\'s Souls', bad)
+            return
         status.set('Playing. The logos and the first load take about a minute.')
 
         def done(code):

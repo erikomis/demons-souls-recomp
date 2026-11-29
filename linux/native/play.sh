@@ -20,6 +20,8 @@
 #                        thread: no pop-in, but a brief stutter the first time a new area, enemy or effect shows
 #   DES_GAME=game_remaster   run the PC Remaster mod's copy instead of game/
 #   DES_BOSS_RUSH=1      boss rush mode (as in PLAY.bat); DES_BR_SOULS=2|3|5|10 multiplies the souls
+#   DES_COOP=host|join   seamless co-op (docs/COOP.md; not with boss rush); DES_COOP_JOIN=<the host's address>
+#                        for join; DES_NAME is also the online name
 #   DES_GOD=1            no damage (testing)
 #   DES_LOG=1            the runtime's per-event log lines (PS3_VERBOSE=1); off by default, they cost frames
 #   DES_GPU_CLOCK=<MHz>|auto   Steam Deck only: pin the GPU clock for the session (default 800; see
@@ -50,12 +52,47 @@ if [ "${DES_BOSS_RUSH:-}" = 1 ]; then
   "$D/.venv/bin/python" "$D/tools/make_boss_rush.py" ||
     die "Boss rush: game_bossrush could not be made from your game files (the messages above say why)."
 fi
+# DES_COOP=host|join: seamless co-op, as in PLAY.bat / linux/play.sh / mac/play.sh (docs/COOP.md) -- game_coop,
+# made from game/ by tools/make_coop.py (hard links), and saves of its own in coop/gamedata, a copy of your normal
+# saves the first time. Host: this game is the server (TCP + UDP port 36100, and the game's UDP port 3658). Join:
+# DES_COOP_JOIN=<the host's address>.
+# Co-op is off (DES_COOP and DES_COOP_JOIN cleared, so nothing below or in the game sees them) with boss rush, and
+# when DES_COOP is anything but host / join.
+case "${DES_COOP:-}" in
+  [Hh][Oo][Ss][Tt]|[Jj][Oo][Ii][Nn]) [ "${DES_BOSS_RUSH:-}" != 1 ] || unset DES_COOP DES_COOP_JOIN ;;
+  *) unset DES_COOP DES_COOP_JOIN ;;
+esac
+if [ -n "${DES_COOP:-}" ]; then
+  case "$DES_COOP" in [Hh][Oo][Ss][Tt]) PSNR_SERVER=127.0.0.1 ;;
+    *) [ -n "${DES_COOP_JOIN:-}" ] || die "Co-op: Join needs the host's address (the launcher's Co-op box)."
+       PSNR_SERVER="$DES_COOP_JOIN" ;; esac
+  [ -x "$D/.venv/bin/python" ] || die "Co-op needs the setup's Python (.venv): run linux/native/build.sh venv."
+  "$D/.venv/bin/python" "$D/tools/make_coop.py" ||
+    die "Co-op: game_coop could not be made from your game files (the messages above say why)."
+  DES_GAME=game_coop
+  # The first time: a copy of the normal saves, made in coop/gamedata.tmp and renamed when it is complete, so a
+  # copy cut short (full disk) is never taken for the co-op saves. No normal saves yet: the game makes the folder
+  # (cellSaveData / sceNpTrophy create PS3_GAMEDATA_ROOT and its subfolders when they first need them).
+  if [ ! -d "$D/coop/gamedata" ] && [ -d "$D/gamedata" ]; then
+    if ! { rm -rf "$D/coop/gamedata.tmp" && mkdir -p "$D/coop" && cp -RH "$D/gamedata" "$D/coop/gamedata.tmp" &&
+           mv "$D/coop/gamedata.tmp" "$D/coop/gamedata"; }; then
+      rm -rf "$D/coop/gamedata.tmp"
+      die "Co-op: your saves could not be copied to coop/gamedata (is the disk full?). Your normal saves are untouched."
+    fi
+  fi
+  export PS3_GAMEDATA_ROOT="$D/coop/gamedata" PS3_NET_ONLINE=1 DES_COOP_AUTO=1 PSNR_SERVER
+  export PS3_NP_ONLINE_ID="${DES_NAME:-${USER:-Player}}"
+  # the server connection is retried in the background: the guest may start before the host
+  export PSNR_RECONNECT=1
+  unset DES_COOP_MAILBOX
+fi
 EBOOT="$D/$DES_GAME/PS3_GAME/USRDIR/EBOOT.elf"
 [ -f "$EBOOT" ] || die "no $DES_GAME/PS3_GAME/USRDIR/EBOOT.elf. Run linux/native/build.sh first."
 
 export PS3_TITLE="Demon's Souls (ps3recomp)"
 [ "$DES_GAME" = game_remaster ] && PS3_TITLE="Demon's Souls (ps3recomp) - PC Remaster mod"
 [ "${DES_BOSS_RUSH:-}" = 1 ] && PS3_TITLE="Demon's Souls (ps3recomp) - Boss rush"
+[ "$DES_GAME" = game_coop ] && PS3_TITLE="Demon's Souls (ps3recomp) - Co-op"
 LOGS=${DES_LOG_DIR:-$D/logs}
 export PS3_HDD0_ROOT="${PS3_HDD0_ROOT:-$D/hdd0}" PS3_HDD1_ROOT="${PS3_HDD1_ROOT:-$D/hdd1}" PS3_DEV_FLASH="${PS3_DEV_FLASH:-$D/no_flash}"
 # The game copies files it read from the disc into its HDD1 cache and trusts them on the next run; that cache
@@ -63,6 +100,7 @@ export PS3_HDD0_ROOT="${PS3_HDD0_ROOT:-$D/hdd0}" PS3_HDD1_ROOT="${PS3_HDD1_ROOT:
 rm -rf "${PS3_HDD1_ROOT:?}/cache"
 mkdir -p "$PS3_HDD0_ROOT" "$PS3_HDD1_ROOT" "$PS3_DEV_FLASH" "$LOGS"
 export GCM_NO_TITLE_RECYCLE=1 PS3_NP_STRICT_OFFLINE=1 SPU_INTERP_UNLIFTED=1 SPURS_JC_EVENTS=0
+[ "$DES_GAME" = game_coop ] && unset PS3_NP_STRICT_OFFLINE   # co-op is online
 export PAD_KEYMAP=souls OSK_TEXT="${DES_NAME:-Slayer}" PAD_SCRIPT="${PAD_SCRIPT:-}" PS3_PRIO_START=1
 export PS3_INPUT_MAP="${PS3_INPUT_MAP:-$D/linux/native/input.toml}"
 # The Vulkan renderer: the game's own shaders translated (guest programs), drawn in batches, in a window.
@@ -146,7 +184,8 @@ if [ -n "$BOX" ] && ! [ -f /run/.containerenv ]; then
       RUN=(nsenter -t "$CPID" -U -m --preserve-credentials -- env -C "$D")
     fi
   fi
-  for v in $(env | sed -n 's/^\(\(PS3\|DES_\|PAD_\|SPU_\|GCM_\|VK_\|RSX_\|OSK_\|SDL_\)[A-Za-z0-9_]*\)=.*/\1/p'); do
+  # (PSNR_: the co-op server address and its reconnect)
+  for v in $(env | sed -n 's/^\(\(PS3\|DES_\|PAD_\|SPU_\|GCM_\|VK_\|RSX_\|OSK_\|SDL_\|PSNR_\)[A-Za-z0-9_]*\)=.*/\1/p'); do
     RUN+=("$v=${!v}")
   done
 fi

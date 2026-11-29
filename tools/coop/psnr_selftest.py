@@ -1,4 +1,5 @@
-"""Self-test for mini_psnr.py (stage 2). Starts the server as a subprocess on a free 127.0.0.1 port, plays two
+"""Self-test for mini_psnr.py (stage 2), and for its C++ port in the host's game (project/ds_coop_server.cpp):
+PSNR_SELFTEST_CMD="<native build of ds_coop_server.cpp>" runs the same checks against it, plus COOP_GET. Starts the server as a subprocess on a free 127.0.0.1 port, plays two
 (three) clients through HELLO, probes, CREATE/SEARCH/JOIN/SET_ROOM_DATA/ROOM_MESSAGE/KICK/LEAVE and a dropped
 connection, and decodes every reply and push with the field layout our C client uses. C references are
 ps3recomp libs/network/{psnr/psnr.c, sceNpMatching2.c, np_psnr.c}.   usage: psnr_selftest.py"""
@@ -212,15 +213,36 @@ def main():
     port = free_port()
     logf = os.path.join(tempfile.gettempdir() if not os.path.isdir(HERE) else HERE, 'psnr_selftest_server.log')
     open(logf, 'w').close()
-    srv = subprocess.Popen([sys.executable, os.path.join(HERE, 'mini_psnr.py'), logf, '--port', str(port)],
-                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    cmd = os.environ.get('PSNR_SELFTEST_CMD')
+    argv = ([cmd, logf, '--port', str(port), '--coop-test'] if cmd else
+            [sys.executable, os.path.join(HERE, 'mini_psnr.py'), logf, '--port', str(port)])
+    srv = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:
         line = srv.stdout.readline()
         check('listening' in line, 'server start: ' + line)
         run(port)
+        if cmd:
+            coop_get(port)
         print('PASS: %d checks; server log %s' % (CHECKS, logf))
     finally:
         srv.kill(); srv.wait()
+
+
+def coop_get(port):
+    """COOP_GET (ds_coop_server.cpp only): the host's key and position, no HELLO needed. The --coop-test build
+    starts with key 01..05 and block 0x0200 at (1.5, -2.25, 300)."""
+    COOP_GET, COOP_INFO = 0x40, 0xC0
+    x = Conn(port)
+    t, p = x.call(COOP_GET)
+    check(t == COOP_INFO, 'COOP_INFO reply')
+    ver, n = get32(p, 0), get16(p, 4)
+    key = p[6:6 + n]; o = 6 + n
+    have, blk = p[o], struct.unpack_from('>i', p, o + 1)[0]
+    xyz = struct.unpack_from('>fff', p, o + 5); age = get32(p, o + 17)
+    check(ver != 0 and key == bytes([1, 2, 3, 4, 5]), 'COOP_INFO key (random non-zero version)')
+    check(have == 1 and blk == 0x0200 and xyz == (1.5, -2.25, 300.0) and age < 60000, 'COOP_INFO position')
+    x.s.close()
+    print('COOP    key v%d %d bytes, block %#x at %r, %d ms old' % (ver, n, blk, xyz, age))
 
 
 def run(port):

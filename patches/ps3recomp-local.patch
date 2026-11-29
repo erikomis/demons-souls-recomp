@@ -9714,6 +9714,264 @@ index 17e7c67..51a17d2 100644
  
      if (!s_osk_loaded)
          return CELL_OSK_ERROR_DIALOG_NOT_LOADED;
+diff --git a/libs/network/np_psnr.c b/libs/network/np_psnr.c
+index 8adba0ba..6181f655 100644
+--- a/libs/network/np_psnr.c
++++ b/libs/network/np_psnr.c
+@@ -117,26 +117,150 @@ int np_psnr_connected(void)
+     return s_client != NULL;
+ }
+ 
++/* PSNR_SERVER as host and port (36100 when it names none). */
++static void server_addr(char* host, size_t n, uint16_t* port)
++{
++    *port = 36100;
++    snprintf(host, n, "%s", getenv("PSNR_SERVER"));
++    char* colon = strrchr(host, ':');
++    if (colon) { *colon = 0; *port = (uint16_t)atoi(colon + 1); }
++}
++
++/* ---- Reconnect mode (PSNR_RECONNECT=1) ----
++ * Demon's Souls co-op (Host / Join): the server runs inside the HOST's game.
++ * A guest that starts before the host, or a host that restarts its game,
++ * would otherwise leave NP offline for the rest of the run. In this mode a
++ * failed first connect still lets the Matching2 context start -- its
++ * requests fail with NOT_CONNECTED / SERVER_NOT_AVAILABLE straight away while
++ * there is no connection, so nothing waits on them -- and one background
++ * thread connects, and retries every 2 s whenever s_client is NULL. The
++ * connect blocks (an address that drops packets holds it for the OS's TCP
++ * timeout, 20 s to 2 min), so in this mode even the first one runs on that
++ * thread, never on the title's thread that starts the context. */
++#define RECONNECT_MS 2000
++
++static char s_comm_id[32];
++static int  s_reconnect_started;   /* under LOCK */
++
++static int reconnect_mode(void)
++{
++    const char* v = getenv("PSNR_RECONNECT");
++    return v && *v && strcmp(v, "0") != 0;
++}
++
++static void sleep_ms(unsigned ms)
++{
++#ifdef _WIN32
++    Sleep(ms);
++#else
++    struct timespec ts = { (time_t)(ms / 1000), (long)(ms % 1000) * 1000000L };
++    nanosleep(&ts, NULL);
++#endif
++}
++
++static void nat_reset_locked(void);
++
++static void reconnect_loop(void)
++{
++    int said_name_taken = 0, said_waiting = 0;
++    for (int first = 1;; first = 0) {
++        if (!first) sleep_ms(RECONNECT_MS);
++        LOCK();
++        int need = s_client == NULL;
++        UNLOCK();
++        if (!need) continue;
++
++        char host[256];
++        uint16_t port;
++        uint32_t user_id = 0;
++        uint8_t ip[4] = {0};
++        server_addr(host, sizeof(host), &port);
++        psnr_client* c = psnr_connect(host, port, s_comm_id, np_psnr_online_id(),
++                                      np_psnr_p2p_port(), &user_id, ip);
++        if (!c && !said_waiting && psnr_connect_error() != PSNR_E_NAME_TAKEN) {
++            said_waiting = 1;
++            printf("[psnr] could not reach %s:%u yet -- retrying every %u s (co-op: the host's game may "
++                   "not be up)\n", host, port, RECONNECT_MS / 1000);
++        }
++        if (!c) {
++            /* The name stays ours to pick; a stale session of ours on a
++             * restarted host may hold it a moment -- keep trying, quietly. */
++            if (psnr_connect_error() == PSNR_E_NAME_TAKEN && !said_name_taken) {
++                said_name_taken = 1;
++                printf("[psnr] %s:%u: another player there is already \"%s\" -- still retrying "
++                       "(pick another with --username if it never clears)\n",
++                       host, port, np_psnr_online_id());
++            }
++            continue;
++        }
++        LOCK();
++        if (s_client) {          /* someone else got there first */
++            UNLOCK();
++            psnr_close(c);
++            continue;
++        }
++        s_client = c;
++        s_user_id = user_id;
++        /* A new connection is a new server session: probe it again so peers
++         * get this socket's endpoint, and forget peers from the old one. */
++        nat_reset_locked();
++        UNLOCK();
++        said_name_taken = said_waiting = 0;
++        printf("[psnr] connected (background) to %s:%u as \"%s\" (%s), user %u, seen from %u.%u.%u.%u, p2p port %u\n",
++               host, port, np_psnr_online_id(), s_comm_id, user_id, ip[0], ip[1], ip[2], ip[3],
++               np_psnr_p2p_port());
++    }
++}
++
++#ifdef _WIN32
++static DWORD WINAPI reconnect_thread(LPVOID arg) { (void)arg; reconnect_loop(); return 0; }
++#else
++static void* reconnect_thread(void* arg) { (void)arg; reconnect_loop(); return NULL; }
++#endif
++
++/* Caller holds LOCK. One thread per process, started the first time it is
++ * needed (a failed first connect, or a lost connection). */
++static void reconnect_start_locked(void)
++{
++    if (s_reconnect_started) return;
++    s_reconnect_started = 1;
++#ifdef _WIN32
++    HANDLE h = CreateThread(NULL, 0, reconnect_thread, NULL, 0, NULL);
++    if (h) CloseHandle(h);
++    else { s_reconnect_started = 0; printf("[psnr] could not start the reconnect thread\n"); }
++#else
++    pthread_t t;
++    if (pthread_create(&t, NULL, reconnect_thread, NULL) == 0) pthread_detach(t);
++    else { s_reconnect_started = 0; printf("[psnr] could not start the reconnect thread\n"); }
++#endif
++}
++
+ int np_psnr_connect(const char* comm_id)
+ {
+     char host[256];
+-    uint16_t port = 36100;
++    uint16_t port;
+     uint32_t user_id = 0;
+     uint8_t ip[4] = {0};
++    int retry = reconnect_mode();
+ 
+     if (!np_psnr_enabled()) return -1;
+     LOCK();
+     if (s_client || s_tried) {
+-        int r = s_client ? 0 : -1;
++        /* Reconnect mode: not connected yet is fine, the thread is on it. */
++        int r = s_client || retry ? 0 : -1;
+         UNLOCK();
+         return r;
+     }
+-    /* ponytail: one attempt per process; retry on the next context start if a
+-     * server that comes up late turns out to matter. */
++    /* ponytail: one attempt per process unless PSNR_RECONNECT is set (co-op). */
+     s_tried = 1;
+-    snprintf(host, sizeof(host), "%s", getenv("PSNR_SERVER"));
+-    char* colon = strrchr(host, ':');
+-    if (colon) { *colon = 0; port = (uint16_t)atoi(colon + 1); }
++    server_addr(host, sizeof(host), &port);
++    if (retry) {   /* co-op: connect on the background thread, never here (see above) */
++        snprintf(s_comm_id, sizeof(s_comm_id), "%s", comm_id);
++        reconnect_start_locked();
++        UNLOCK();
++        printf("[psnr] connecting to %s:%u in the background (co-op)\n", host, port);
++        return 0;
++    }
+ 
+     s_client = psnr_connect(host, port, comm_id, np_psnr_online_id(),
+                             np_psnr_p2p_port(), &user_id, ip);
+@@ -151,7 +275,7 @@ int np_psnr_connect(const char* comm_id)
+                "with --username. NP stays offline\n", host, port, np_psnr_online_id());
+     else
+         printf("[psnr] could not reach %s:%u -- NP stays offline\n", host, port);
+-    return s_client ? 0 : -1;
++    return s_client || retry ? 0 : -1;
+ }
+ 
+ uint32_t np_psnr_request(uint8_t type, const void* body, uint32_t len,
+@@ -237,6 +361,15 @@ static struct peer* peer_at(const uint8_t ip[4], uint16_t port)
+     return NULL;
+ }
+ 
++/* Callers hold LOCK. A fresh connection (reconnect mode): probe the new
++ * session right away and drop peers -- user ids belong to the old one. */
++static void nat_reset_locked(void)
++{
++    s_probed = 0;
++    s_next_probe = 0;
++    memset(s_peers, 0, sizeof(s_peers));
++}
++
+ void np_psnr_set_p2p_sender(np_psnr_p2p_send_fn fn)
+ {
+     s_p2p_send = fn;
+@@ -295,6 +428,18 @@ int np_psnr_p2p_filter(void* buf, uint32_t* len, uint8_t from_ip[4], uint16_t* f
+     return 1;
+ }
+ 
++/* Demon's Souls co-op (Host / Join): the host runs the server inside its own game and reaches it over
++ * 127.0.0.1, so the server sees -- and hands others -- the host's P2P socket at 127.0.0.1. Anyone else
++ * reaches the host at the address they connected to the server with: use that. */
++void np_psnr_fix_peer_ip(uint8_t ip[4])
++{
++    uint8_t sip[4];
++    uint16_t sport;
++    if (ip[0] != 127 || !s_client) return;
++    psnr_server_addr(s_client, sip, &sport);
++    if (sip[0] != 127) memcpy(ip, sip, 4);
++}
++
+ void np_psnr_punch(uint32_t user, const uint8_t ip[4], uint16_t port)
+ {
+     if (user == s_user_id || !port) return;
+@@ -435,9 +580,14 @@ void np_psnr_pump(void)
+         int r = psnr_poll(s_client, &m);
+         if (r < 0) {
+             /* Gone: fail every outstanding request so no title waits forever. */
+-            printf("[psnr] connection lost\n");
++            int retry = reconnect_mode();
++            if (retry) printf("[psnr] connection lost -- reconnecting every %u s\n", RECONNECT_MS / 1000);
++            else       printf("[psnr] connection lost\n");
+             psnr_close(s_client);
+             s_client = NULL;
++            /* Reconnect mode (co-op Host / Join): the host's game may just be
++             * restarting; the thread installs a new client when it is back. */
++            if (retry) reconnect_start_locked();
+             psnr_msg dead;
+             memset(&dead, 0, sizeof(dead));
+             for (int i = 0; i < PENDING_MAX; i++)
+diff --git a/libs/network/np_psnr.h b/libs/network/np_psnr.h
+index 4ff7831f..b3e7d2cf 100644
+--- a/libs/network/np_psnr.h
++++ b/libs/network/np_psnr.h
+@@ -9,7 +9,10 @@
+  * instance's P2P sockets bind. That port goes to peers through psnr; two
+  * instances on one machine need different values.
+  *
+- * One connection per process, made when the first NP context starts.
++ * One connection per process, made when the first NP context starts. With
++ * PSNR_RECONNECT=1 (Demon's Souls co-op Host / Join, where the server lives in
++ * the host's game) a failed or lost connection is retried every 2 s from a
++ * background thread; meanwhile requests fail at once (np_psnr_request: 0).
+  * Requests take a reply handler. np_psnr_pump(), called from
+  * cellSysutilCheckCallback, runs reply and push handlers on the title's own
+  * polling thread. That is where they queue guest callbacks, and the same
+@@ -27,7 +30,8 @@ extern "C" {
+ /* PS3_NET_ONLINE and PSNR_SERVER are both set. */
+ int np_psnr_enabled(void);
+ 
+-/* Connect (once) as this title. 0 if connected, -1 if not. */
++/* Connect (once) as this title. 0 if connected, -1 if not. In reconnect mode
++ * also 0 when not connected yet: the background thread keeps trying. */
+ int np_psnr_connect(const char* comm_id);
+ int np_psnr_connected(void);
+ 
+@@ -88,6 +92,9 @@ int  np_psnr_p2p_filter(void* buf, uint32_t* len, uint8_t from_ip[4], uint16_t*
+  * it a few times. Our own entry is skipped. */
+ void np_psnr_punch(uint32_t user, const uint8_t ip[4], uint16_t port);
+ 
++/* A peer the server lists at 127.0.0.1 is the server's own machine: use the server's address. */
++void np_psnr_fix_peer_ip(uint8_t ip[4]);
++
+ /* The relay (psnr docs/api.md, "Relay"), when psnr runs with -relay.
+  * - A peer that never answered our punches gets our datagrams through the
+  *   relay: np_psnr_p2p_route sends them there and returns 1; 0 means send
 diff --git a/libs/network/sceNp.c b/libs/network/sceNp.c
 index 125835bc..329f37f 100644
 --- a/libs/network/sceNp.c
@@ -9775,6 +10033,18 @@ index 5efd6f6..9a9d5b4 100644
  s32 sceNpManagerGetAccountAge(s32* age);
  
  /* Tickets, account region and network time. Every pointer is a guest
+diff --git a/libs/network/sceNpMatching2.c b/libs/network/sceNpMatching2.c
+index 6118ab16..797a54e3 100644
+--- a/libs/network/sceNpMatching2.c
++++ b/libs/network/sceNpMatching2.c
+@@ -377,6 +377,7 @@ static const u8* parse_member(m2_member* m, const u8* p, const u8* end, int* own
+     memcpy(m->online_id, p + 6, 16);
+     memcpy(m->ip, p + 22, 4);
+     m->port = psnr_get16(p + 26);
++    np_psnr_fix_peer_ip(m->ip);              /* the host on its own server: its real address */
+     np_psnr_punch(m->user, m->ip, m->port);   /* open our router toward them */
+     *owner = p[28];
+     u16 dl = psnr_get16(p + 29);
 diff --git a/libs/network/sysNet.c b/libs/network/sysNet.c
 index 87595f37..2012d43a 100644
 --- a/libs/network/sysNet.c

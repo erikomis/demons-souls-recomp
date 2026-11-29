@@ -15,7 +15,8 @@ screenshots. Bug reports with a REPORT.bat zip are best as a GitHub issue. Thank
 - **The whole game is playable**, with sound, music and movies, on keyboard + mouse or an Xbox controller.
 - **60 fps** is recommended (50 on a 100 Hz screen). 30, uncapped and any custom rate work too. Above 60 fps
   there are still known bugs, such as the sound drifting out of sync.
-- **No online play yet.** Multiplayer comes once the game is optimised.
+- **Seamless co-op (experimental, not in a release yet):** two players in one world, hosted from the launcher
+  (*Co-op: Host* / *Join*), with no soul signs and no official servers. See [docs/COOP.md](docs/COOP.md).
 - **Performance:** mostly smooth on high-end PCs; work on lower-end PCs and the Steam Deck is ongoing. The full
   development log is [docs/NOTES.md](docs/NOTES.md).
 

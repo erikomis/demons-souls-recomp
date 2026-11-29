@@ -22,6 +22,10 @@
 // draw the window into a file and quit; --report-only makes the report zip and prints its path.
 #import <Cocoa/Cocoa.h>
 #include <sys/sysctl.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 
 static NSString* g_root;      // the port's folder (the one holding mac/play.sh)
 static NSString* g_ini_path;
@@ -118,13 +122,16 @@ static const int RES_Q[] = {4, 6, 8, 12};
 static NSString* const RES_ENV[] = {@"1", @"1.5", @"2", @"3"};   // DES_RES_SCALE
 enum { N_RES = 4 };
 static NSString* const INPUT_MODES[] = {@"both", @"controller", @"keyboard"};
+// Co-op (docs/COOP.md): launcher.ini coop, the Windows launcher's numbers. mac/play.sh gets DES_COOP=host / join.
+enum { COOP_OFF = 0, COOP_HOST = 1, COOP_JOIN = 2 };
 
 typedef struct {
-    int fps, fps_custom, size, res, game, input, br_souls;
+    int fps, fps_custom, size, res, game, input, br_souls, coop;
     BOOL movies, god, skip_intro, log;
 } Settings;
 static Settings g_set;
 static NSString* g_name = @"";    // DES_NAME
+static NSString* g_coop_join = @"";   // DES_COOP_JOIN: the host's address (Join)
 static NSString* g_extra = @"";   // NAME=value NAME=value ...
 static Ini* g_ini;
 
@@ -240,6 +247,7 @@ static void load_settings(void) {
     s->skip_intro = ini_int(@"skip_intro", 0) != 0;
     s->log = ini_int(@"mac_log", 0) != 0;
     s->input = MAX(0, MIN(2, ini_int(@"mac_input", 0)));
+    s->coop = MAX(COOP_OFF, MIN(COOP_JOIN, ini_int(@"coop", COOP_OFF)));
     {   // res_q (quarters); older launchers wrote only res_scale (1-4)
         int q = ini_int(@"res_q", 4 * MAX(1, MIN(4, ini_int(@"res_scale", 1))));
         s->res = 0;
@@ -251,6 +259,7 @@ static void load_settings(void) {
         if ([size isEqualToString:SIZES[i]]) s->size = i;
     g_name = [g_ini get:@"launcher" key:@"mac_name"] ?: @"";
     g_extra = [g_ini get:@"launcher" key:@"extra"] ?: @"";
+    g_coop_join = [g_ini get:@"launcher" key:@"coop_join"] ?: @"";
     g_keys_custom = g_ini.vals[@"controls"] != nil;
     for (int a = 0; a < N_ACTIONS; a++) {
         NSString* v = [g_ini get:@"controls" key:@(ACTIONS[a].name)];
@@ -277,6 +286,8 @@ static BOOL save_settings(void) {
     ini_put_int(@"res_scale", RES_Q[s->res] / 4);   // older launchers: the whole part
     ini_put(@"mac_name", g_name);
     ini_put(@"extra", g_extra);
+    ini_put_int(@"coop", s->coop);
+    ini_put(@"coop_join", g_coop_join);
     if (g_keys_custom)
         for (int a = 0; a < N_ACTIONS; a++)
             [g_ini set:@"controls" key:@(ACTIONS[a].name) value:join_keys(g_keys[a])];
@@ -286,6 +297,31 @@ static BOOL save_settings(void) {
 static BOOL game_present(int g) {
     return exists([[g_root stringByAppendingPathComponent:GAME_DIRS[g]] stringByAppendingPathComponent:@"PS3_GAME/USRDIR/EBOOT.elf"]);
 }
+// Co-op is on unless Boss rush is the game: the two do not mix, and mac/play.sh ignores DES_COOP with boss rush.
+static BOOL coop_on(const Settings* s) { return s->coop != COOP_OFF && s->game != GAME_BOSS_RUSH; }
+static NSString* coop_address(void) {
+    return [g_coop_join stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+}
+// This Mac's IPv4 addresses, for the host to tell the other player: no loopback, and no 169.254 (a
+// self-assigned address when there is no network, which nobody else can reach).
+static NSArray<NSString*>* local_ipv4(void) {
+    NSMutableArray<NSString*>* out = [NSMutableArray array];
+    struct ifaddrs* list = NULL;
+    if (getifaddrs(&list) != 0) return out;
+    for (struct ifaddrs* i = list; i; i = i->ifa_next) {
+        if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET) continue;
+        if ((i->ifa_flags & IFF_LOOPBACK) || !(i->ifa_flags & IFF_UP)) continue;
+        const struct in_addr* a = &((const struct sockaddr_in*)i->ifa_addr)->sin_addr;
+        if ((ntohl(a->s_addr) >> 16) == 0xA9FE) continue;
+        char buf[INET_ADDRSTRLEN];
+        if (!inet_ntop(AF_INET, a, buf, sizeof buf)) continue;
+        NSString* ip = @(buf);
+        if (![out containsObject:ip]) [out addObject:ip];
+    }
+    freeifaddrs(list);
+    return out;
+}
+
 static NSString* exe_path(void) { return at(@"port/build_mac/DemonsSoulsRecomp"); }
 static BOOL built(void) { return exists(exe_path()) && exists(at(@"port/build_mac/DemonsSoulsRecomp_window")); }
 static BOOL have_ffmpeg(void) {
@@ -374,6 +410,11 @@ static NSDictionary<NSString*, NSString*>* game_env(const Settings* s) {
     e[@"PS3_INPUT_MODE"] = INPUT_MODES[s->input];
     NSString* name = [g_name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
     if (name.length) e[@"DES_NAME"] = name; else [e removeObjectForKey:@"DES_NAME"];
+    // Co-op: mac/play.sh makes game_coop and its saves (coop/); Host runs the matchmaking server in this game,
+    // Join connects to the host's address.
+    if (coop_on(s)) e[@"DES_COOP"] = s->coop == COOP_HOST ? @"host" : @"join"; else [e removeObjectForKey:@"DES_COOP"];
+    if (coop_on(s) && s->coop == COOP_JOIN && coop_address().length) e[@"DES_COOP_JOIN"] = coop_address();
+    else [e removeObjectForKey:@"DES_COOP_JOIN"];
     NSString* map = write_input_map();
     if (map) e[@"PS3_INPUT_MAP"] = map; else [e removeObjectForKey:@"PS3_INPUT_MAP"];
     NSMutableArray<NSArray<NSString*>*>* extra = [NSMutableArray array];
@@ -527,8 +568,8 @@ enum { K_SLOT = 1000 };   // a Controls slot button's tag: K_SLOT + action * 2 +
 
 @interface App : NSObject <NSApplicationDelegate, NSWindowDelegate, NSTextFieldDelegate>
 @property NSWindow* window;
-@property NSPopUpButton* fps, *size, *res, *input, *brSouls;
-@property NSTextField* fpsHint, *status, *name, *extra, *keysStatus;
+@property NSPopUpButton* fps, *size, *res, *input, *brSouls, *coop;
+@property NSTextField* fpsHint, *status, *name, *extra, *keysStatus, *coopJoin, *coopInfo, *coopHint;
 @property NSMutableArray<NSButton*>* games;
 @property NSButton* movies, *god, *skipIntro, *log, *play, *update, *folders;
 @property NSTask* game;
@@ -631,6 +672,29 @@ enum { K_SLOT = 1000 };   // a Controls slot button's tag: K_SLOT + action * 2 +
                        tip:@"Boss rush only: every enemy and boss gives this many times its souls. The timer shows it when it is not 1x, for videos and runs." in:v];
     y += 36;
 
+    // Co-op: Host shows this Mac's addresses in the place where Join has the box for the host's address.
+    [self label:@"Co-op" x:L y:y + 4 w:92 h:20 in:v];
+    _coop = [self popup:@[@"Off", @"Host", @"Join"] x:X y:y w:80
+                    tip:@"Play together over the network (docs/COOP.md). Host: your game is the session, tell the other player your address. "
+                        @"Join: type the host's address. Co-op plays your game as on the disc, with saves of its own (coop/, a copy of "
+                        @"your saves the first time). Not with Boss rush." in:v];
+    _coopJoin = [[NSTextField alloc] initWithFrame:NSMakeRect(X + 88, y + 2, W - (X - L) - 88, 22)];
+    _coopJoin.placeholderString = @"Host's address, e.g. 192.168.1.20";
+    _coopJoin.delegate = self;
+    _coopJoin.toolTip = @"The host's IPv4 address (not IPv6) or host name, as the host's launcher shows it (a Tailscale address works too). "
+                        @"Add :port only if the host's router forwards another outside port to 36100.";
+    [v addSubview:_coopJoin];
+    _coopInfo = [self label:@"" x:X + 88 y:y + 4 w:W - (X - L) - 88 h:20 in:v];
+    _coopInfo.selectable = YES;   // so the address can be copied into a message
+    _coopInfo.font = [NSFont systemFontOfSize:12];
+    _coopInfo.maximumNumberOfLines = 1;
+    _coopInfo.lineBreakMode = NSLineBreakByTruncatingTail;
+    y += 30;
+    _coopHint = [self label:@"" x:X y:y w:W - (X - L) h:30 in:v];   // two lines: the Host one does not fit in one
+    _coopHint.textColor = NSColor.secondaryLabelColor;
+    _coopHint.font = [NSFont systemFontOfSize:11];
+    y += 36;
+
     const CGFloat C2 = L + W / 2;
     _movies = [self check:@"Play movies" x:L y:y w:200
                       tip:@"The title logo, intro, story and ending movies. Untick to skip them. They need FFmpeg (brew install ffmpeg); without it they are skipped." in:v];
@@ -654,7 +718,7 @@ enum { K_SLOT = 1000 };   // a Controls slot button's tag: K_SLOT + action * 2 +
     _name.placeholderString = @"Slayer";
     _name.delegate = self;
     _name.toolTip = @"The Mac build has no text box for the game's on-screen keyboard yet: the name you make a new character with comes from here. "
-                    @"Letters, digits and spaces, up to 16.";
+                    @"In co-op it is also the name the other player sees over you. Letters, digits and spaces, up to 16.";
     [v addSubview:_name];
     y += 34;
 
@@ -714,6 +778,9 @@ enum { K_SLOT = 1000 };   // a Controls slot button's tag: K_SLOT + action * 2 +
     for (int i = 0; i < BR_SOULS_N; i++) if (BR_SOULS[i] <= s->br_souls) sel = i;
     [_brSouls selectItemAtIndex:sel];
     _brSouls.enabled = game == GAME_BOSS_RUSH;
+    [_coop selectItemAtIndex:s->coop];
+    _coopJoin.stringValue = g_coop_join;
+    [self updateCoop];
     _movies.state = s->movies;
     _god.state = s->god;
     _skipIntro.state = s->skip_intro;
@@ -739,8 +806,10 @@ enum { K_SLOT = 1000 };   // a Controls slot button's tag: K_SLOT + action * 2 +
     s->input = (int)_input.indexOfSelectedItem;
     g_name = [_name.stringValue copy];
     g_extra = [_extra.stringValue copy];
+    s->coop = MAX(COOP_OFF, MIN(COOP_JOIN, (int)_coop.indexOfSelectedItem));
+    g_coop_join = [_coopJoin.stringValue copy];
 }
-- (void)changed:(id)sender { [self updateHint]; [self readControls]; save_settings(); }
+- (void)changed:(id)sender { [self updateHint]; [self updateCoop]; [self readControls]; save_settings(); }
 - (void)gameChosen:(NSButton*)sender {
     for (NSButton* b in _games) b.state = b == sender ? NSControlStateValueOn : NSControlStateValueOff;
     _brSouls.enabled = sender.tag == GAME_BOSS_RUSH;
@@ -760,6 +829,30 @@ enum { K_SLOT = 1000 };   // a Controls slot button's tag: K_SLOT + action * 2 +
         _fpsHint.stringValue = [NSString stringWithFormat:@"Twice the original, at real game speed. Your screen goes up to %ld Hz, a multiple of 60.", hz];
     else
         _fpsHint.stringValue = [NSString stringWithFormat:@"Twice the original, at real game speed. May look uneven on your %ld Hz screen.", hz];
+}
+
+// The Co-op row: the address box for Join, this Mac's addresses for Host, and a line under them. Boss rush
+// greys it out, as mac/play.sh ignores co-op then.
+- (void)updateCoop {
+    NSInteger c = _coop.indexOfSelectedItem;
+    BOOL rush = _games[GAME_BOSS_RUSH].state == NSControlStateValueOn;
+    _coop.enabled = !rush;
+    _coopJoin.hidden = c != COOP_JOIN;
+    _coopJoin.enabled = !rush;
+    _coopInfo.hidden = rush || c != COOP_HOST;
+    if (c == COOP_HOST) {
+        NSArray<NSString*>* ips = local_ipv4();
+        _coopInfo.stringValue = ips.count ? [@"This Mac: " stringByAppendingString:[ips componentsJoinedByString:@", "]]
+                                          : @"This Mac is not on a network";
+        // the whole list here too, for when the line is cut off
+        _coopInfo.toolTip = [NSString stringWithFormat:@"%@\n\nTell the other player one of these: your home network's (often 192.168.x.x or "
+                             @"10.x.x.x) when you are on the same network, your Tailscale address (100.x.x.x), or over the internet your "
+                             @"router's public address.", ips.count ? [ips componentsJoinedByString:@", "] : @"No address"];
+    }
+    _coopHint.stringValue = rush ? @"Not with Boss rush: pick another game to play co-op."
+                          : c == COOP_HOST ? @"Over the internet: forward TCP+UDP 36100 and UDP 3658, or use Tailscale"
+                          : c == COOP_JOIN ? @"Nothing to open on your side: only the host needs the ports."
+                          : @"Play together: one of you hosts, the other joins with the host's address.";
 }
 
 - (void)updateStatus {
@@ -803,6 +896,17 @@ enum { K_SLOT = 1000 };   // a Controls slot button's tag: K_SLOT + action * 2 +
                          @"The game files are not in the game folder. See docs/MACOS.md (mac/install.sh)."];
         [self message:how[g_set.game] info:nil];
         return NO;
+    }
+    if (coop_on(&g_set) && g_set.coop == COOP_JOIN) {
+        NSString* host = coop_address();
+        if (!host.length) { [self message:@"Co-op: Join needs the host's address." info:@"Type it in the box next to Co-op. The host's launcher shows it when Co-op is set to Host."]; return NO; }
+        NSMutableCharacterSet* sep = [NSMutableCharacterSet whitespaceAndNewlineCharacterSet];
+        [sep addCharactersInString:@",;"];
+        if ([host rangeOfCharacterFromSet:sep].location != NSNotFound) {
+            [self message:@"Co-op: type one address in the Join box, e.g. 192.168.1.20 (no spaces, commas or semicolons)."
+                     info:host];
+            return NO;
+        }
     }
     NSString* bad = nil;
     if (!parse_extra(g_extra, [NSMutableArray array], &bad)) {
@@ -872,6 +976,7 @@ enum { K_SLOT = 1000 };   // a Controls slot button's tag: K_SLOT + action * 2 +
     const char* gd = getenv("PS3_GAMEDATA_ROOT");
     NSString* saves = [(gd && *gd) ? @(gd) : at(@"gamedata") stringByAppendingPathComponent:@"dev_hdd0/home/00000001/savedata"];
     NSArray* items = @[@[@"Saves", saves], @[@"Boss rush: saves, splits and results (bossrush)", at(@"bossrush")],
+                       @[@"Co-op: saves (coop)", at(@"coop")],
                        @[@"Logs of the last run", log_dir()], @[@"-", @""],
                        @[@"Keyboard and mouse button icons (textures/kbm)", at(@"textures/kbm")], @[@"-", @""], @[@"The port's folder", g_root]];
     for (NSArray* it in items) {
@@ -1155,7 +1260,8 @@ int main(int argc, const char** argv) {
         }
         if (play) {   // for a Dock shortcut or a script: the saved settings, no window
             NSString* bad = nil;
-            if (!built() || !game_present(g_set.game) || !parse_extra(g_extra, [NSMutableArray array], &bad)) {
+            if (!built() || !game_present(g_set.game) || !parse_extra(g_extra, [NSMutableArray array], &bad) ||
+                (coop_on(&g_set) && g_set.coop == COOP_JOIN && !coop_address().length)) {
                 fprintf(stderr, "DemonsSoulsLauncher: not ready to play (open the launcher for the reason)\n");
                 return 1;
             }

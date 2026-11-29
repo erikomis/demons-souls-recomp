@@ -15,7 +15,8 @@
 #                            Microsoft by winetricks) into that prefix, for when Wine's own one fails on
 #                            the game's shaders (black or missing geometry, "D3DCompile" errors in the log)
 # Environment: DES_FPS=30|50|60|unlimited|31-240 (a Steam Deck defaults to 30), DES_MOVIES=0, DES_NAME,
-#              DES_GAME, DES_BOSS_RUSH=1, DES_RECORD=0, DES_GOD=1 -- all as in PLAY.bat.
+#              DES_GAME, DES_BOSS_RUSH=1, DES_COOP=host|join + DES_COOP_JOIN, DES_RECORD=0, DES_GOD=1 -- all as
+#              in PLAY.bat.
 #              DES_FULLSCREEN=0|1 (a Steam Deck defaults to 1: borderless full screen).
 set -u
 D=$(cd "$(dirname "$0")/.." && pwd)
@@ -111,10 +112,48 @@ if [ "${DES_BOSS_RUSH:-}" = 1 ]; then
   "$BR_PY" "$D/tools/make_boss_rush.py" ||
     die "Boss rush: game_bossrush could not be made from your game files (the messages above say why)."
 fi
+# DES_COOP=host|join: seamless co-op, as in PLAY.bat / mac/play.sh (docs/COOP.md) -- game_coop, made from game/ by
+# tools/make_coop.py (hard links), and saves of its own in coop/gamedata, a copy of your normal saves the first time,
+# so a session never touches them. Host: this game is the server (TCP + UDP port 36100, and the game's UDP port
+# 3658). Join: DES_COOP_JOIN=<the host's address>. Ignored with DES_BOSS_RUSH=1: the two modes do not mix.
+# Co-op is off (DES_COOP and DES_COOP_JOIN cleared, so nothing below or in the game sees them) with boss rush, and
+# when DES_COOP is anything but host / join.
+case "${DES_COOP:-}" in
+  [Hh][Oo][Ss][Tt]|[Jj][Oo][Ii][Nn]) [ "${DES_BOSS_RUSH:-}" != 1 ] || unset DES_COOP DES_COOP_JOIN ;;
+  *) unset DES_COOP DES_COOP_JOIN ;;
+esac
+if [ -n "${DES_COOP:-}" ]; then
+  case "$DES_COOP" in [Hh][Oo][Ss][Tt]) PSNR_SERVER=127.0.0.1 ;;
+    *) [ -n "${DES_COOP_JOIN:-}" ] || die "Co-op: DES_COOP=join needs DES_COOP_JOIN=<host address>, e.g. DES_COOP=join DES_COOP_JOIN=192.168.1.20 sh linux/play.sh"
+       PSNR_SERVER="$DES_COOP_JOIN" ;; esac
+  CO_PY="$D/.venv/bin/python"
+  [ -x "$CO_PY" ] || CO_PY=$PY
+  "$CO_PY" "$D/tools/make_coop.py" ||
+    die "Co-op: game_coop could not be made from your game files (the messages above say why)."
+  DES_GAME=game_coop
+  PS3_TITLE="Demon's Souls (ps3recomp) - Co-op"
+  # The first time: a copy of the normal saves, made in coop/gamedata.tmp and renamed when it is complete, so a
+  # copy cut short (full disk) is never taken for the co-op saves. No normal saves yet: the game makes the folder
+  # (cellSaveData / sceNpTrophy create PS3_GAMEDATA_ROOT and its subfolders when they first need them).
+  if [ ! -d "$D/coop/gamedata" ] && [ -d "$D/gamedata" ]; then
+    if ! { rm -rf "$D/coop/gamedata.tmp" && mkdir -p "$D/coop" && cp -RH "$D/gamedata" "$D/coop/gamedata.tmp" &&
+           mv "$D/coop/gamedata.tmp" "$D/coop/gamedata"; }; then
+      rm -rf "$D/coop/gamedata.tmp"
+      die "Co-op: your saves could not be copied to coop/gamedata (is the disk full?). Your normal saves are untouched."
+    fi
+  fi
+  # PSNR_SERVER is an address, not a path: it goes to the Windows program as it is
+  export PS3_GAMEDATA_ROOT="$(winpath "$D/coop/gamedata")" PS3_NET_ONLINE=1 DES_COOP_AUTO=1 PSNR_SERVER
+  export PS3_NP_ONLINE_ID="${DES_NAME:-${USER:-Player}}"
+  # the server connection is retried in the background: the guest may start before the host
+  export PSNR_RECONNECT=1
+  unset DES_COOP_MAILBOX
+fi
 [ -f "$D/$DES_GAME/PS3_GAME/USRDIR/EBOOT.elf" ] || die "No $DES_GAME/PS3_GAME/USRDIR/EBOOT.elf. Run linux/setup.sh first."
 export PS3_HDD0_ROOT="$(winpath "$D/hdd0")"
 export PS3_HDD1_ROOT="$(winpath "$D/hdd1")"
 export RSX_LIVE_DRAW=1 GCM_NO_TITLE_RECYCLE=1 PS3_NP_STRICT_OFFLINE=1 SPU_INTERP_UNLIFTED=1 SPURS_JC_EVENTS=0
+[ "$DES_GAME" = game_coop ] && unset PS3_NP_STRICT_OFFLINE   # co-op is online
 export PS3_DEV_FLASH="$(winpath "$D/no_flash")"
 if [ "${DES_MOVIES:-}" = 0 ]; then export PS3_NO_SAIL=1; else unset PS3_NO_SAIL; fi
 export PAD_KEYMAP=souls OSK_TEXT="${DES_NAME:-}" PAD_SCRIPT="${PAD_SCRIPT:-}" PS3_PRIO_START=1 LD_PRESENT_PACE=0.85

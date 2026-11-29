@@ -12,6 +12,9 @@ mac/launcher_native/build.sh        # -> DemonsSoulsLauncher.app in the port's f
 - Settings are kept in `launcher.ini` in the port's folder, in the Windows launcher's format. Keys only
   the Windows launcher has are left as they are; the Mac-only ones start with `mac_`.
 - PLAY sets the variables `mac/play.sh` reads and runs it. A non-zero exit offers a report.
+- Co-op (docs/COOP.md): `coop` (0 Off, 1 Host, 2 Join) and `coop_join` (the host's address), the same keys as
+  on Windows. PLAY sets `DES_COOP=host` / `join` and `DES_COOP_JOIN`; Host shows this Mac's IPv4 addresses.
+  With Boss rush as the game the Co-op setting is greyed out and not passed on.
 - Controls: `[controls]` in `launcher.ini`, the same action and key names as on Windows, so
   `tools/kbm_icons.py` draws the same button icons. Before each Play they are written as a
   `PS3_INPUT_MAP` file (`cache/launcher_input.toml`); its `[mouse]` section is copied from `mac/input.toml`.

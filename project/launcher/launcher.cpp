@@ -17,6 +17,9 @@
 #include <commctrl.h>
 #include <shellapi.h>
 #include <objidl.h>
+#include <winsock2.h>   // after windows.h is fine: WIN32_LEAN_AND_MEAN keeps the old winsock.h out
+#include <iphlpapi.h>   // GetAdaptersAddresses: this PC's addresses for Co-op: Host
+#pragma comment(lib, "iphlpapi.lib")
 #include <algorithm>
 namespace Gdiplus { using std::min; using std::max; }   // gdiplus.h wants the min/max macros
 #include <gdiplus.h>
@@ -56,6 +59,7 @@ enum { FPS_AUTO, FPS_30, FPS_50, FPS_60, FPS_UNLIMITED, FPS_CUSTOM };
 // Game choices: the folder each plays (Boss rush: PLAY.bat makes game_bossrush from game, so game must be there)
 static const wchar_t* const GAME_DIRS[] = {L"game", L"game_remaster", L"game_mod", L"game"};
 enum { GAME_BOSS_RUSH = 3, GAME_COUNT = 4 };
+enum { COOP_OFF, COOP_HOST, COOP_JOIN };
 
 // The internal resolutions in quarter steps (fix 108: 1.25x = 1600x900, 1.5x = 1920x1080).
 static const int RES_Q[] = {4, 5, 6, 8, 12, 16};
@@ -74,6 +78,8 @@ struct Settings {
     bool vrr = false;         // DES_VRR: a G-Sync / FreeSync screen (vsync off may tear, 60 fps vsync off)
     int br_souls = 2;         // DES_BR_SOULS: boss rush souls multiplier (BR_SOULS_CHOICES); 2x unless chosen
     bool gpu_warm = false;    // LD_GPU_WARM=2: GPU power smoothing (NOTES fix 203); other levels by hand
+    int coop = COOP_OFF;      // DES_COOP: COOP_OFF, COOP_HOST, COOP_JOIN (docs/COOP.md); never with Boss rush
+    wstring coop_join;        // DES_COOP_JOIN: the host's address, kept for the next session
     wstring extra;            // NAME=value NAME=value ...
 };
 static Settings g_set;
@@ -182,7 +188,10 @@ static void load_settings() {
     s.skip_intro = ini_int(L"skip_intro", s.skip_intro) != 0;
     s.vrr = ini_int(L"vrr", s.vrr) != 0;
     s.br_souls = std::clamp(ini_int(L"boss_rush_souls", s.br_souls), 1, 100);
+    s.coop = std::clamp(ini_int(L"coop", s.coop), (int)COOP_OFF, (int)COOP_JOIN);
     wchar_t buf[2048];
+    GetPrivateProfileStringW(L"launcher", L"coop_join", L"", buf, 256, g_ini.c_str());
+    s.coop_join = buf;
     GetPrivateProfileStringW(L"launcher", L"extra", L"", buf, 2048, g_ini.c_str());
     s.extra = buf;
     int warm = ini_int(L"gpu_smoothing", -1);
@@ -211,6 +220,8 @@ static void save_settings() {
     ini_put(L"vrr", s.vrr);
     ini_put(L"boss_rush_souls", s.br_souls);
     ini_put(L"gpu_smoothing", s.gpu_warm);
+    ini_put(L"coop", s.coop);
+    ini_put(L"coop_join", s.coop_join);
     ini_put(L"extra", s.extra);
     save_keys();
 }
@@ -304,6 +315,11 @@ static wstring game_env(const Settings& s) {
     envif(L"DES_SKIP_INTRO", s.skip_intro, L"1");
     envif(L"DES_VRR", s.vrr, L"1");
     envif(L"LD_GPU_WARM", s.gpu_warm, L"2");
+    // Co-op plays game_coop, made from game\ (PLAY.bat), so it cannot go with Boss rush's game_bossrush:
+    // the window greys it out there, and it is left unset here too.
+    const int coop = s.game == GAME_BOSS_RUSH ? COOP_OFF : s.coop;
+    env(L"DES_COOP", coop == COOP_HOST ? L"host" : coop == COOP_JOIN ? L"join" : nullptr);
+    envif(L"DES_COOP_JOIN", coop == COOP_JOIN && !s.coop_join.empty(), s.coop_join.c_str());
     std::vector<std::pair<wstring, wstring>> extra;
     parse_extra(s.extra, &extra, nullptr);
     for (auto& kv : extra)
@@ -396,6 +412,17 @@ static bool can_play(HWND w, const Settings& s) {
         MessageBoxW(w, L"A custom frame rate is a whole number from 31 to 240.", L"Demon's Souls", MB_ICONWARNING);
         return false;
     }
+    if (s.coop == COOP_JOIN && s.game != GAME_BOSS_RUSH) {
+        // one address: PLAY.bat hands it to the game as it is (a host shows several when it has several networks)
+        bool one = !s.coop_join.empty() && s.coop_join.find_first_of(L" ,;\t") == wstring::npos;
+        if (!one) {
+            MessageBoxW(w, s.coop_join.empty()
+                               ? L"Co-op: Join needs the host's address. The host's launcher shows it (Co-op: Host)."
+                               : L"Co-op: type one address in the Join box, e.g. 192.168.1.20 (no spaces or commas).",
+                        L"Demon's Souls", MB_ICONWARNING);
+            return false;
+        }
+    }
     wstring bad;
     if (!parse_extra(s.extra, nullptr, &bad)) {
         MessageBoxW(w, (L"Extra settings are NAME=value pairs separated by spaces; this one is not:\n\n" + bad).c_str(),
@@ -425,7 +452,8 @@ static HANDLE start_game(const Settings& s) {
 enum {
     ID_PLAY = IDOK, ID_FPS = 100, ID_CUSTOM, ID_FPS_HINT, ID_RES, ID_SHADOW, ID_GAME0, ID_GAME1, ID_GAME2, ID_GAME3,
     ID_FULLSCREEN, ID_MOVIES, ID_GOD, ID_RECORD, ID_DUMP, ID_LETTER, ID_PIN, ID_NOREBUILD, ID_SKIPINTRO, ID_VRR, ID_EXTRA,
-    ID_UPDATE, ID_REPORT, ID_CONTROLS, ID_FOLDERS, ID_STATUS, ID_BRSOULS, ID_GPUWARM,
+    ID_UPDATE, ID_REPORT, ID_CONTROLS, ID_FOLDERS, ID_STATUS, ID_BRSOULS, ID_GPUWARM, ID_COOP, ID_COOP_JOIN,
+    ID_COOP_ADDR, ID_COOP_HINT,
     ID_F_SAVES = 200, ID_F_LOGS, ID_F_PERF, ID_F_REPLACE, ID_F_DUMP, ID_F_CAPTURES, ID_F_MODELS, ID_F_ROOT,
 };
 static const UINT WM_GAME_DONE = WM_APP + 1, WM_UPDATE_CHECKED = WM_APP + 2;
@@ -525,6 +553,59 @@ static void update_fps_hint() {
     SetWindowTextW(item(ID_FPS_HINT), t);
 }
 
+// This PC's IPv4 addresses for the friend to type, as "a, b": adapters that are up, no loopback or 169.254 (no
+// network there). Ones with a gateway (the home network) first; the rest after them (Tailscale / ZeroTier have no
+// gateway, but so do Hyper-V / WSL switches, which nobody joins through).
+static wstring local_addresses() {
+    std::vector<unsigned char> buf(16 * 1024);
+    ULONG len = (ULONG)buf.size(), r = ERROR_BUFFER_OVERFLOW;
+    for (int tries = 0; tries < 3 && r == ERROR_BUFFER_OVERFLOW; ++tries) {
+        buf.resize(len);
+        r = GetAdaptersAddresses(AF_INET, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER |
+                                 GAA_FLAG_INCLUDE_GATEWAYS, nullptr, (IP_ADAPTER_ADDRESSES*)buf.data(), &len);
+    }
+    if (r != NO_ERROR) return L"";
+    std::vector<wstring> first, later;
+    for (auto* a = (IP_ADAPTER_ADDRESSES*)buf.data(); a; a = a->Next) {
+        if (a->OperStatus != IfOperStatusUp || a->IfType == IF_TYPE_SOFTWARE_LOOPBACK) continue;
+        for (auto* u = a->FirstUnicastAddress; u; u = u->Next) {
+            if (!u->Address.lpSockaddr || u->Address.lpSockaddr->sa_family != AF_INET) continue;
+            const unsigned char* b = (const unsigned char*)&((sockaddr_in*)u->Address.lpSockaddr)->sin_addr;
+            if (b[0] == 127 || (b[0] == 169 && b[1] == 254)) continue;
+            wchar_t t[24];
+            swprintf(t, 24, L"%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
+            (a->FirstGatewayAddress ? first : later).push_back(t);
+        }
+    }
+    first.insert(first.end(), later.begin(), later.end());
+    wstring out;
+    for (size_t i = 0; i < first.size(); ++i)
+        if (std::find(first.begin(), first.begin() + (ptrdiff_t)i, first[i]) == first.begin() + (ptrdiff_t)i)
+            out += (out.empty() ? L"" : L", ") + first[i];
+    return out;
+}
+
+// The Co-op row: the Join box or this PC's addresses, and the line under it. Greyed out with Boss rush (the two
+// are separate copies of the game, PLAY.bat plays one or the other).
+static void update_coop() {
+    const bool br = checked(ID_GAME3);
+    EnableWindow(item(ID_COOP), !br);
+    int sel = (int)SendMessageW(item(ID_COOP), CB_GETCURSEL, 0, 0);
+    if (br) sel = COOP_OFF;
+    ShowWindow(item(ID_COOP_JOIN), sel == COOP_JOIN ? SW_SHOW : SW_HIDE);
+    ShowWindow(item(ID_COOP_ADDR), sel == COOP_HOST ? SW_SHOW : SW_HIDE);
+    // one short line (the window has no room for two); the details are in the tooltips
+    const wchar_t* hint = L"Play with a friend: host your world or join theirs.";
+    if (br) hint = L"Not with Boss rush: pick Normal to play co-op.";
+    else if (sel == COOP_JOIN) hint = L"Type the address the host's launcher shows.";
+    else if (sel == COOP_HOST) {
+        wstring a = local_addresses();   // asked again on each pick: a VPN or Wi-Fi may have come up since
+        SetWindowTextW(item(ID_COOP_ADDR), a.empty() ? L"(no network found)" : a.c_str());
+        hint = L"Your friend joins with this (internet: see its tooltip).";
+    }
+    SetWindowTextW(item(ID_COOP_HINT), hint);
+}
+
 static void update_status() {
     wstring s;
     if (!exists(exe_path())) s = L"Not built yet: run SETUP.bat first.";
@@ -582,6 +663,11 @@ static void read_controls() {
         if (i >= 0 && i < BR_SOULS_N) s.br_souls = BR_SOULS_CHOICES[i];
     }
     s.gpu_warm = checked(ID_GPUWARM);
+    s.coop = std::clamp((int)SendMessageW(item(ID_COOP), CB_GETCURSEL, 0, 0), (int)COOP_OFF, (int)COOP_JOIN);
+    GetWindowTextW(item(ID_COOP_JOIN), b, 256);
+    s.coop_join = b;
+    while (!s.coop_join.empty() && iswspace(s.coop_join.back())) s.coop_join.pop_back();   // pasted with a newline
+    while (!s.coop_join.empty() && iswspace(s.coop_join.front())) s.coop_join.erase(0, 1);
     GetWindowTextW(item(ID_EXTRA), b, 2048);
     s.extra = b;
 }
@@ -616,9 +702,12 @@ static void write_controls() {
         EnableWindow(item(ID_BRSOULS), game == GAME_BOSS_RUSH);
     }
     check(ID_GPUWARM, s.gpu_warm);
+    SendMessageW(item(ID_COOP), CB_SETCURSEL, s.coop, 0);
+    SetWindowTextW(item(ID_COOP_JOIN), s.coop_join.c_str());
     SetWindowTextW(item(ID_EXTRA), s.extra.c_str());
     g_loading = false;
     update_fps_hint();
+    update_coop();
 }
 
 static DWORD WINAPI wait_game(void* h) {
@@ -1269,6 +1358,28 @@ static void create_controls() {
         SendMessageW(c, CB_ADDSTRING, 0, (LPARAM)t);
     y += 34;
 
+    label(L"Co-op", L, y + 3, 92);
+    c = add(WC_COMBOBOXW, nullptr, CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, ID_COOP, X, y, 150, 200,
+            L"Seamless co-op with a friend who also has this port and the game. Host: they join your world (start "
+            L"first). Join: you play in theirs. It always plays the normal game from the game folder, with saves of "
+            L"its own (coop\\gamedata, a copy of your saves the first time), so your own saves are never touched. "
+            L"Not with Boss rush.");
+    for (const wchar_t* t : {L"Off", L"Host my world", L"Join a friend"})
+        SendMessageW(c, CB_ADDSTRING, 0, (LPARAM)t);
+    // the Join box and the host's addresses share the place right of the choice; update_coop shows one of them
+    c = add(WC_EDITW, nullptr, WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, ID_COOP_JOIN, X + 156, y + 1, W - (X - L) - 156, 22,
+            L"The host's IPv4 address, e.g. 192.168.1.20 on the same network, or their Tailscale address (100.x.y.z); "
+            L"not IPv6. A name works too. Add :port only if the host's router forwards another outside port to 36100.");
+    SendMessageW(c, EM_SETLIMITTEXT, 255, 0);
+    SendMessageW(c, EM_SETCUEBANNER, TRUE, (LPARAM)L"the host's address");
+    add(WC_EDITW, nullptr, WS_BORDER | ES_READONLY | ES_AUTOHSCROLL, ID_COOP_ADDR, X + 156, y + 1, W - (X - L) - 156, 22,
+        L"This PC's address(es): your friend picks Join and types one. The first is the usual one on a home "
+        L"network; a Tailscale / ZeroTier address works from anywhere. Click and Ctrl+C to copy. Over the "
+        L"internet without Tailscale: forward TCP+UDP 36100 and UDP 3658 on your router to this PC.");
+    y += 26;
+    add(L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS, ID_COOP_HINT, X, y, W - (X - L), 18);   // one line
+    y += 22;
+
     const int C2 = L + W / 2;
     add(WC_BUTTONW, L"Start in fullscreen", BS_AUTOCHECKBOX | WS_TABSTOP | WS_GROUP, ID_FULLSCREEN, L, y, 200, 22,
         L"Borderless fullscreen. Alt+Enter or F11 switches in the game.");
@@ -1335,7 +1446,7 @@ static void create_controls() {
     label(L"", L, y, W, 20, ID_STATUS);
 }
 
-static int client_h() { return 12 + banner_h() + 10 + 28 + 40 + 28 + 32 + 30 + 34 + 26 * 6 + 34 + 36 + 54 + 36 + 20 + 12; }
+static int client_h() { return 12 + banner_h() + 10 + 28 + 40 + 28 + 32 + 30 + 34 + 26 + 22 + 26 * 6 + 34 + 36 + 54 + 36 + 20 + 12; }
 
 static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
@@ -1370,8 +1481,15 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
             }
         } else if (id == ID_CUSTOM && code == EN_CHANGE && !g_loading) update_fps_hint();
         else if (id == ID_VRR && code == BN_CLICKED) update_fps_hint();
-        else if (id >= ID_GAME0 && id <= ID_GAME3 && code == BN_CLICKED)
+        else if (id >= ID_GAME0 && id <= ID_GAME3 && code == BN_CLICKED) {
             EnableWindow(item(ID_BRSOULS), checked(ID_GAME3));
+            update_coop();
+        } else if (id == ID_COOP && code == CBN_SELCHANGE) update_coop();
+        // to the Join box only once the choice is made (the list closed), not while arrowing through it
+        else if (id == ID_COOP && code == CBN_CLOSEUP) {
+            if (SendMessageW(item(ID_COOP), CB_GETCURSEL, 0, 0) == COOP_JOIN && IsWindowVisible(item(ID_COOP_JOIN)))
+                SetFocus(item(ID_COOP_JOIN));
+        }
         else if (id == ID_RES && code == CBN_SELCHANGE)
             EnableWindow(item(ID_SHADOW), SendMessageW(item(ID_RES), CB_GETCURSEL, 0, 0) > 0);
         return 0;
@@ -1397,8 +1515,10 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     case WM_CTLCOLORSTATIC: {
         HDC dc = (HDC)wp;
         int id = GetDlgCtrlID((HWND)lp);
+        if (id == ID_COOP_ADDR) break;   // a read-only edit: its own grey look (a transparent one smears when it scrolls)
         SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, GetSysColor(id == ID_FPS_HINT || id == ID_STATUS ? COLOR_GRAYTEXT : COLOR_WINDOWTEXT));
+        SetTextColor(dc, GetSysColor(id == ID_FPS_HINT || id == ID_STATUS || id == ID_COOP_HINT ? COLOR_GRAYTEXT
+                                                                                                  : COLOR_WINDOWTEXT));
         return (LRESULT)GetSysColorBrush(COLOR_WINDOW);
     }
     case WM_PAINT: {
@@ -1507,6 +1627,20 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
     HWND w = CreateWindowExW(0, wc.lpszClassName, L"Demon's Souls - PC port launcher", style, CW_USEDEFAULT,
                              CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, nullptr, nullptr, inst, nullptr);
     if (!w) return 1;
+    // keep it on the screen's work area (above the taskbar): on a small screen CW_USEDEFAULT can put the bottom
+    // row under it. Only moves the window; if it is taller than the work area its top stays visible.
+    MONITORINFO mi{};
+    mi.cbSize = sizeof mi;
+    RECT wr;
+    if (GetWindowRect(w, &wr) && GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &mi)) {
+        const RECT& wa = mi.rcWork;
+        int x = wr.left, y = wr.top;
+        if (wr.right > wa.right) x = wa.right - (wr.right - wr.left);
+        if (wr.bottom > wa.bottom) y = wa.bottom - (wr.bottom - wr.top);
+        x = std::max(x, (int)wa.left);
+        y = std::max(y, (int)wa.top);
+        if (x != wr.left || y != wr.top) SetWindowPos(w, nullptr, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
     ShowWindow(w, show);
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
