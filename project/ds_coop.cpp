@@ -19,6 +19,7 @@
 #include <time.h>
 #include <chrono>
 #include <thread>
+#include "ds_joincode.h"
 #ifdef _WIN32
 #include <windows.h>
 #define COOP_SEP "\\"
@@ -70,6 +71,22 @@ struct NetStart {
                 fprintf(stderr, "[coop] could not start the co-op server on port %d: is another copy hosting?\n", port);
             else open_router_ports((unsigned short)port);
         } else if (m[0] == 'g' || m[0] == 'G' || m[0] == 'j' || m[0] == 'J') {
+            /* A join code ("amber-tiger-lake-moon", ds_joincode.h) becomes the host's address here, before the
+             * runtime's psnr client reads PSNR_SERVER; an address or a host name is used as it is. */
+            char ip[32];
+            const int jc = srv ? ds_joincode_decode(srv, ip, sizeof ip) : 0;
+            if (jc == 1) {
+                fprintf(stderr, "[coop] join code \"%s\" -> the host's address\n", srv);
+#ifdef _WIN32
+                _putenv_s("PSNR_SERVER", ip);
+#else
+                setenv("PSNR_SERVER", ip, 1);
+#endif
+                srv = getenv("PSNR_SERVER");
+            } else if (jc < 0) {
+                fprintf(stderr, "[coop] \"%s\" looks like a join code but a word is not one of the code words"
+                                " (check the spelling)\n", srv);
+            }
             ds_coop_client_start(srv);
             unique_name();
         }
