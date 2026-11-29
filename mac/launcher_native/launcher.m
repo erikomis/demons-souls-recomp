@@ -19,7 +19,7 @@
 // step runs that) into DemonsSoulsLauncher.app in the port's folder.
 //
 // For tests: DES_LAUNCHER_INI=<file> moves launcher.ini; --snapshot <png> / --snapshot-controls <png>
-// draw the window into a file and quit; --report-only makes the report zip and prints its path.
+// draw the window into a file and quit (in Host, --snapshot waits up to 6 s for the router's answer); --report-only makes the report zip and prints its path.
 #import <Cocoa/Cocoa.h>
 #include <sys/sysctl.h>
 #include <ifaddrs.h>
@@ -28,6 +28,8 @@
 #include <arpa/inet.h>
 // The router's public address for Host. A C header: ds_upnp.cpp is compiled and linked in by build.sh.
 #include "../../project/ds_upnp.h"
+// Join codes: the host's public address as four words (also C; ds_joincode.cpp is linked in the same way).
+#include "../../project/ds_joincode.h"
 
 static NSString* g_root;      // the port's folder (the one holding mac/play.sh)
 static NSString* g_ini_path;
@@ -307,8 +309,16 @@ static BOOL game_present(int g) {
 }
 // Co-op is on unless Boss rush is the game: the two do not mix, and mac/play.sh ignores DES_COOP with boss rush.
 static BOOL coop_on(const Settings* s) { return s->coop != COOP_OFF && s->game != GAME_BOSS_RUSH; }
+// What Join passes on as DES_COOP_JOIN: the box's text, trimmed, with each run of spaces as one '-' (a join code
+// typed with spaces between its words). The game turns a code back into the address.
 static NSString* coop_address(void) {
-    return [g_coop_join stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSArray<NSString*>* parts = [g_coop_join componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    return [[parts filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length > 0"]] componentsJoinedByString:@"-"];
+}
+// The text looks like a join code but one of its words is not a code word (a typo).
+static BOOL coop_code_typo(void) {
+    char ip[32];
+    return ds_joincode_decode(coop_address().UTF8String, ip, sizeof ip) == -1;
 }
 // This Mac's IPv4 addresses, for the host to tell the other player: no loopback, and no 169.254 (a
 // self-assigned address when there is no network, which nobody else can reach).
@@ -582,7 +592,9 @@ enum { K_SLOT = 1000 };   // a Controls slot button's tag: K_SLOT + action * 2 +
 @interface App : NSObject <NSApplicationDelegate, NSWindowDelegate, NSTextFieldDelegate>
 @property NSWindow* window;
 @property NSPopUpButton* fps, *size, *res, *input, *brSouls, *coop;
-@property NSTextField* fpsHint, *status, *name, *extra, *keysStatus, *coopJoin, *coopInfo, *coopHint;
+@property NSButton* coopCopy;  // Host: copies the join code
+@property NSString* coopCode;  // the join code shown, nil = none
+@property NSTextField* fpsHint, *status, *name, *extra, *keysStatus, *coopJoin, *coopInfo, *coopWan, *coopHint;
 @property NSMutableArray<NSButton*>* games;
 @property NSButton* movies, *god, *easy, *skipIntro, *omniroll, *mana, *log, *play, *update, *folders;
 @property NSTask* game;
@@ -689,16 +701,18 @@ enum { K_SLOT = 1000 };   // a Controls slot button's tag: K_SLOT + action * 2 +
                        tip:@"Boss rush only: every enemy and boss gives this many times its souls. The timer shows it when it is not 1x, for videos and runs." in:v];
     y += 36;
 
-    // Co-op: Host shows this Mac's addresses in the place where Join has the box for the host's address.
+    // Co-op: Host shows this Mac's addresses in the place where Join has the box for the host's address, and the
+    // router's public one on the two lines below, where the others have their hint.
     [self label:@"Co-op" x:L y:y + 4 w:92 h:20 in:v];
     _coop = [self popup:@[@"Off", @"Host", @"Join"] x:X y:y w:80
                     tip:@"Play together over the network (docs/COOP.md). Host: your game is the session, tell the other player your address. "
                         @"Join: type the host's address. Co-op plays your game as on the disc, with saves of its own (coop/, a copy of "
                         @"your saves the first time). Not with Boss rush." in:v];
     _coopJoin = [[NSTextField alloc] initWithFrame:NSMakeRect(X + 88, y + 2, W - (X - L) - 88, 22)];
-    _coopJoin.placeholderString = @"Host's address, e.g. 192.168.1.20";
+    _coopJoin.placeholderString = @"Join code or address";
     _coopJoin.delegate = self;
-    _coopJoin.toolTip = @"The host's IPv4 address (not IPv6) or host name, as the host's launcher shows it (a Tailscale address works too). "
+    _coopJoin.toolTip = @"The host's join code (four words, as the host's launcher shows it; spaces between the words are fine), or the "
+                        @"host's IPv4 address (not IPv6) or host name: on the same network the one after \"On your network\", or a Tailscale address. "
                         @"Add :port only if the host's router forwards another outside port to 36100.";
     [v addSubview:_coopJoin];
     _coopInfo = [self label:@"" x:X + 88 y:y + 4 w:W - (X - L) - 88 h:20 in:v];
@@ -710,6 +724,16 @@ enum { K_SLOT = 1000 };   // a Controls slot button's tag: K_SLOT + action * 2 +
     _coopHint = [self label:@"" x:X y:y w:W - (X - L) h:30 in:v];   // two lines: the Host one does not fit in one
     _coopHint.textColor = NSColor.secondaryLabelColor;
     _coopHint.font = [NSFont systemFontOfSize:11];
+    _coopWan = [self label:@"" x:X y:y - 2 w:W - (X - L) h:34 in:v];   // Host only, in the hint's place
+    _coopWan.selectable = YES;
+    _coopWan.font = [NSFont systemFontOfSize:12];
+    _coopWan.maximumNumberOfLines = 2;
+    _coopWan.hidden = YES;
+    _coopCopy = [self button:@"Copy" x:X + W - (X - L) - 64 y:y + 11 w:64 h:22 action:@selector(copyCode:)
+                         tip:@"Copies your join code, to paste into a message to the other player." in:v];
+    _coopCopy.controlSize = NSControlSizeSmall;
+    _coopCopy.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
+    _coopCopy.hidden = YES;
     y += 36;
 
     const CGFloat C2 = L + W / 2;
@@ -880,53 +904,67 @@ enum { K_SLOT = 1000 };   // a Controls slot button's tag: K_SLOT + action * 2 +
     _coopJoin.hidden = c != COOP_JOIN;
     _coopJoin.enabled = !rush;
     _coopInfo.hidden = rush || c != COOP_HOST;
+    _coopWan.hidden = _coopInfo.hidden;
+    _coopHint.hidden = !_coopWan.hidden;   // Host: the internet lines take the hint's place
     // Asked again on each pick of Host (the Mac may have changed networks since), never twice at once.
     if (c == COOP_HOST && !rush && _coopShown != COOP_HOST && _wanState != WAN_ASKING) [self askWan];
     _coopShown = rush ? COOP_OFF : c;
-    NSString* hostHint = @"The game opens its ports on your router by itself (UPnP).";
+    _coopCode = nil;
     if (c == COOP_HOST) {
         NSArray<NSString*>* ips = local_ipv4();
-        NSString* lan = ips.count ? [@"This Mac: " stringByAppendingString:[ips componentsJoinedByString:@", "]]
-                                  : @"This Mac is not on a network";
+        NSString* lan = ips.count ? [@"On your network: " stringByAppendingString:[ips componentsJoinedByString:@", "]]
+                                  : @"On your network: this Mac is not on one";
         // A private or shared address from the router means another NAT sits in front of it: opening ports on this
         // router cannot let a friend in, so say that instead of showing an address that will not work.
         NSString* wan, *wanTip;
+        // Over the internet the other player can host instead: the same for every reason this Mac cannot (the
+        // tooltip has the reason, and port forwarding / Tailscale for who wants them).
+        NSString* const CANT_HOST = @"Your connection can't host over the internet. Ask your friend to host, then pick Join and type their code.";
         if (_wanState != WAN_DONE) {
-            wan = @"Internet: asking the router...";
+            wan = @"Over the internet: asking the router...";
             wanTip = @"Asking your router for its public address.";
         } else if (!_wanIP) {
-            wan = @"Internet: the router did not say";
+            wan = CANT_HOST;
             wanTip = @"No router answered (UPnP or NAT-PMP is off, or not there). Over the internet, forward TCP+UDP 36100 "
                      @"and UDP 3658 on your router to this Mac and tell the other player your public address, or use Tailscale.";
-            hostHint = @"No router answered: over the internet, forward TCP+UDP 36100 and UDP 3658 to this Mac, or use Tailscale.";
         } else if (_wanKind == DS_UPNP_ADDR_SHARED) {
-            wan = @"Internet: shared by your provider (CGNAT)";
+            wan = CANT_HOST;
             wanTip = [NSString stringWithFormat:@"Your router's outside address is %@, an address your internet provider shares "
                       @"between customers (carrier-grade NAT). Nobody outside can reach this Mac through it, even with the ports "
                       @"open: use Tailscale, or ask your provider for a public IPv4 address.", _wanIP];
-            hostHint = @"Your provider shares its address (CGNAT): friends outside cannot reach you. Use Tailscale.";
         } else if (_wanKind != DS_UPNP_ADDR_PUBLIC) {
-            wan = @"Internet: behind another router";
+            wan = CANT_HOST;
             wanTip = [NSString stringWithFormat:@"Your router's outside address is %@, a private one: it is behind another "
                       @"router (double NAT), and ports opened on this one do not reach the internet. Use Tailscale, or set the "
                       @"first router to bridge mode.", _wanIP];
-            hostHint = @"Your router is behind another router: friends outside cannot reach you. Use Tailscale.";
         } else {
-            wan = [@"Internet: " stringByAppendingString:_wanIP];
-            wanTip = [NSString stringWithFormat:@"Internet: %@ is your router's public address: over the internet the other "
-                      @"player types this. While you host, the game asks the router to forward TCP+UDP 36100 and UDP 3658 to "
-                      @"this Mac and closes them when it quits.", _wanIP];
+            char code[80] = "";
+            if (ds_joincode_encode(_wanIP.UTF8String, code, sizeof code) == 1 && code[0]) _coopCode = @(code);
+            wan = _coopCode ? [NSString stringWithFormat:@"Your join code: %@\nYour friend picks Join and types it.", _coopCode]
+                            : [NSString stringWithFormat:@"Over the internet: %@\nThe game opens its ports on your router by itself.", _wanIP];
+            wanTip = [NSString stringWithFormat:@"The join code is %@, your router's public address, as four words: over the "
+                      @"internet the other player types the code (or that address) under Join. While you host, the game asks the "
+                      @"router to forward TCP+UDP 36100 and UDP 3658 to this Mac and closes them when it quits.", _wanIP];
         }
-        // the internet one first: the line is cut off at the end, and the whole of both is in the tooltip
-        _coopInfo.stringValue = [NSString stringWithFormat:@"%@  \u00b7  %@", wan, lan];
+        // one line for each, so both can be read and copied; the tooltip explains them
+        _coopInfo.stringValue = lan;
+        _coopWan.stringValue = wan;
+        _coopWan.toolTip = wanTip;
         _coopInfo.toolTip = [NSString stringWithFormat:@"%@\n\nThis Mac: %@. On the same network tell the other player your "
                              @"home network's address (often 192.168.x.x or 10.x.x.x), or from anywhere your Tailscale address "
                              @"(100.x.x.x).", wanTip, ips.count ? [ips componentsJoinedByString:@", "] : @"no address"];
     }
+    _coopCopy.hidden = _coopWan.hidden || !_coopCode;
     _coopHint.stringValue = rush ? @"Not with Boss rush: pick another game to play co-op."
-                          : c == COOP_HOST ? hostHint
-                          : c == COOP_JOIN ? @"Nothing to open on your side: only the host needs the ports."
-                          : @"Play together: one of you hosts, the other joins with the host's address.";
+                          : c == COOP_HOST ? @""
+                          : c == COOP_JOIN ? @"Type the host's join code (e.g. amber-tiger-lake-moon), or its address on the same network."
+                          : @"Play together: one of you hosts, the other joins with the host's join code.";
+}
+
+- (void)copyCode:(id)sender {
+    if (!_coopCode) return;
+    [NSPasteboard.generalPasteboard clearContents];
+    [NSPasteboard.generalPasteboard setString:_coopCode forType:NSPasteboardTypeString];
 }
 
 // The router's public address, off the main thread: finding the router and its answer can take a few seconds.
@@ -990,12 +1028,15 @@ enum { K_SLOT = 1000 };   // a Controls slot button's tag: K_SLOT + action * 2 +
     }
     if (coop_on(&g_set) && g_set.coop == COOP_JOIN) {
         NSString* host = coop_address();
-        if (!host.length) { [self message:@"Co-op: Join needs the host's address." info:@"Type it in the box next to Co-op. The host's launcher shows it when Co-op is set to Host."]; return NO; }
-        NSMutableCharacterSet* sep = [NSMutableCharacterSet whitespaceAndNewlineCharacterSet];
-        [sep addCharactersInString:@",;"];
-        if ([host rangeOfCharacterFromSet:sep].location != NSNotFound) {
-            [self message:@"Co-op: type one address in the Join box, e.g. 192.168.1.20 (no spaces, commas or semicolons)."
+        if (!host.length) { [self message:@"Co-op: Join needs the host's join code or address." info:@"Type it in the box next to Co-op. The host's launcher shows it when Co-op is set to Host."]; return NO; }
+        // spaces are fine (coop_address made them '-'): only a list of several is turned away
+        if ([host rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@",;"]].location != NSNotFound) {
+            [self message:@"Co-op: type one join code or address in the Join box (no commas or semicolons)."
                      info:host];
+            return NO;
+        }
+        if (coop_code_typo()) {
+            [self message:@"That join code has a word that isn't a code word: check the spelling." info:host];
             return NO;
         }
     }
@@ -1313,7 +1354,16 @@ enum { K_SLOT = 1000 };   // a Controls slot button's tag: K_SLOT + action * 2 +
     [self updateStatus];
     NSArray<NSString*>* args = NSProcessInfo.processInfo.arguments;
     NSUInteger si = [args indexOfObject:@"--snapshot"], sk = [args indexOfObject:@"--snapshot-controls"];
-    if (si != NSNotFound && si + 1 < args.count) { [self snapshot:_window.contentView to:args[si + 1]]; exit(0); }
+    if (si != NSNotFound && si + 1 < args.count) {
+        // Host: the router is asked off the main thread, so wait for its answer (6 s at most; DES_SNAPSHOT_WAIT_MS=0
+        // draws at once, with "asking the router...")
+        const char* w = getenv("DES_SNAPSHOT_WAIT_MS");
+        NSDate* end = [NSDate dateWithTimeIntervalSinceNow:(w ? atoi(w) : 6000) / 1000.0];
+        while (_wanState == WAN_ASKING && end.timeIntervalSinceNow > 0)
+            [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+        [self snapshot:_window.contentView to:args[si + 1]];
+        exit(0);
+    }
     if (sk != NSNotFound && sk + 1 < args.count) { [self buildKeysPanel]; [self snapshot:_keysPanel.contentView to:args[sk + 1]]; exit(0); }
     [_window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
@@ -1352,7 +1402,7 @@ int main(int argc, const char** argv) {
         if (play) {   // for a Dock shortcut or a script: the saved settings, no window
             NSString* bad = nil;
             if (!built() || !game_present(g_set.game) || !parse_extra(g_extra, [NSMutableArray array], &bad) ||
-                (coop_on(&g_set) && g_set.coop == COOP_JOIN && !coop_address().length)) {
+                (coop_on(&g_set) && g_set.coop == COOP_JOIN && (!coop_address().length || coop_code_typo()))) {
                 fprintf(stderr, "DemonsSoulsLauncher: not ready to play (open the launcher for the reason)\n");
                 return 1;
             }

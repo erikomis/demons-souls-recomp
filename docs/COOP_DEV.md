@@ -434,3 +434,13 @@ above (game_coop from make_coop.py, saves in `coop/gamedata` copied from `gameda
   stay and follow to the Shrine of Storms. Not tested yet: net mode between two machines, real Windows, the
   internet (port forward or VPN), the native Linux build, any launcher's window (the Windows launcher compiles and
   links; the Mac one has not been built).
+
+  **The macOS launcher (2026-11-29, MacBook M2 Pro).** mac/launcher_native/launcher.m is built and checked with
+  its `--snapshot` mode (which now waits up to 6 s for the router's answer; `DES_SNAPSHOT_WAIT_MS=0` draws at
+  once). Host: "On your network: <LAN IPv4s>" beside the popup, and in the hint's two lines "Your join code: ..."
+  with a Copy button, "asking the router...", or the role swap text; the window keeps its height. Join: a box for
+  a join code or an address (runs of spaces become one `-`), a code with a misspelt word is turned away before
+  the game starts. build.sh links project/ds_upnp.cpp and project/ds_joincode.cpp. The no-router, CGNAT and
+  double-NAT texts were only drawn with a scratch build that fakes the router's answer. Tested by playing: a join
+  from a phone hotspot to the 3070's host, typed as an address. Not tested: the Copy button, the misspelt-code
+  alert, hosting from the Mac.
