@@ -7,11 +7,13 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     project(DemonsSoulsLauncher LANGUAGES CXX)
 endif()
 
-add_executable(DemonsSoulsLauncher WIN32 launcher.cpp launcher.rc)
+# ../ds_upnp.cpp: the router's public address for Co-op: Host (the same code the game opens its ports with)
+# ../ds_joincode.cpp: that address as the four-word join code (the same list the game decodes with)
+add_executable(DemonsSoulsLauncher WIN32 launcher.cpp ../ds_upnp.cpp ../ds_joincode.cpp launcher.rc)
 set_target_properties(DemonsSoulsLauncher PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 target_compile_definitions(DemonsSoulsLauncher PRIVATE UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
 target_compile_options(DemonsSoulsLauncher PRIVATE /O2)
-target_link_libraries(DemonsSoulsLauncher PRIVATE comctl32 gdiplus shell32 user32 gdi32)
+target_link_libraries(DemonsSoulsLauncher PRIVATE comctl32 gdiplus shell32 user32 gdi32 ws2_32 iphlpapi)
 # launcher.rc carries the manifest (modern controls, DPI awareness); no second one from the linker.
 target_link_options(DemonsSoulsLauncher PRIVATE /MANIFEST:NO)
 

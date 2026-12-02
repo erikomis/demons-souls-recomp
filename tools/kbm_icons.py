@@ -136,8 +136,15 @@ def tex(tpf, name):
 FONT_DATA = {}
 
 
+def eng_dir():
+    """The English font folder: NA_ENGLISH on the USA / Europe discs, ASIA_ENGLISH on the Asia one (same font);
+    the Japan disc has only its Japanese font, in FONT itself ('')."""
+    return next((d for d in ('NA_ENGLISH', 'ASIA_ENGLISH') if os.path.isdir(os.path.join(U, 'FONT', d))),
+                '' if os.path.isfile(os.path.join(U, 'FONT', 'dsfont24.ccm')) else 'NA_ENGLISH')
+
+
 def load_font():
-    fdir = os.path.join(U, 'FONT', 'NA_ENGLISH')
+    fdir = os.path.join(U, 'FONT', eng_dir())
     ccm = open(os.path.join(fdir, 'dsfont24.ccm'), 'rb').read()
     ngr, ngl = struct.unpack_from('>HH', ccm, 0x10)
     go, glo = struct.unpack_from('>II', ccm, 0x14)
@@ -555,7 +562,7 @@ def make(usrdir, out, preview=False, keys=None, xbox=False):
     prev, n = [], 0
     for tpf, name, key, sha in JOBS:
         cl = table[name]
-        orig = tex(tpf.replace('\\', os.sep), name)
+        orig = tex(os.path.normpath(tpf.replace('NA_ENGLISH', eng_dir()).replace('\\', os.sep)), name)
         if hashlib.sha1(orig.tobytes()).hexdigest()[:16] != sha:
             print(f'  {name}: not the BLUS-30443 English one, left as it is')
             continue

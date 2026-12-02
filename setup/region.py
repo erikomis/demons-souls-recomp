@@ -34,6 +34,26 @@ REGIONS = {
         'redump_page': 'http://redump.org/disc/28776/',
         'lifted_patch': 'lifted-code-eu.patch',
     },
+    'ASIA': {
+        'title_id': 'BCAS20071', 'serial': 'BCAS-20071', 'name': 'Asia',
+        'eboot_bin_sha256': '2c514fb72a0b3a5f9076e30622c0b011b7b65432cca144f77d09127db38f176a',
+        'eboot_elf_sha256': '9307f0c5b8e2079bfd9ae49a7f67ad95bebcc489f0326e663cb37d0bde6e4b43',
+        # an earlier build than the US one: the first job is the same image, the second a different version
+        'spurs_jobs': [(0x17A5D00, 384, 'B1463A6F2DF960AC'), (0x17A5E80, 2064, 'DE217DB1989C21EA')],
+        'lift_args': ['--code-end', '0x16f4534', '--chunks', '128'],
+        'redump_page': 'http://redump.org/disc/63200/',
+        'lifted_patch': 'lifted-code-asia.patch',
+    },
+    'JAPAN': {
+        'title_id': 'BCJS30022', 'serial': 'BCJS-30022', 'name': 'Japan',
+        'eboot_bin_sha256': '3ceb550bc33c1b705421c34754ffd87464233b6ceede938baa881489272d8120',
+        'eboot_elf_sha256': '20ccff53aeb79d1ebc81e8cd9d42f6d23984619d4319702eb132437126ae2dc7',
+        # a still earlier build (Dec 2008), close to the Asia one: both jobs are the Asia images
+        'spurs_jobs': [(0x17A1A80, 384, 'B1463A6F2DF960AC'), (0x17A1C00, 2064, 'DE217DB1989C21EA')],
+        'lift_args': ['--code-end', '0x16f0a8c', '--chunks', '128'],
+        'redump_page': 'http://redump.org/disc/59863/',
+        'lifted_patch': 'lifted-code-japan.patch',
+    },
 }
 BY_TITLE = {r['title_id']: k for k, r in REGIONS.items()}
 DEFAULT = 'US'

@@ -357,25 +357,32 @@ def fmg_replace(f, texts):
 # at build time, and gets our second paragraph in place of the game's.
 NEXIAL_OLD_SHA = {20: 'e81f4cdaa1cee779828803fa108648c8107d48e5d00c4a243c3b75f1e4e562b5',
                   24: '796e3d4dc554e02d8241674cdcdfa2252eafdbc52aaf464a732b8f192c05c225'}
+# the Asia disc's English story (FMG 24) is one paragraph: its lines from "Also," on are the souls sentence
+NEXIAL_ASIA_SHA = {24: 'b602c91e0c1802f5fe9125e6b170e6a9141886b378fcbf73f3252826a957ffaf'}
 NEXIAL_LINE = 'Return to the Nexus, keeping all Souls'
 NEXIAL_STORY_END = 'In a boss rush it takes you back to the Nexus\nwith every Soul you carry.'
 
 
 def nexial_texts(old):
     """{fmg id: new text} from the game's own {fmg id: text}."""
-    return {20: NEXIAL_LINE, 24: old[24].split('\n\n')[0] + '\n\n' + NEXIAL_STORY_END}
+    first = old[24].split('\n\n')[0] if '\n\n' in old[24] else old[24].split('\nAlso,')[0]
+    return {20: NEXIAL_LINE, 24: first + '\n\n' + NEXIAL_STORY_END}
 
 
 def item_msg(raw_plain):
     """Item texts: the Nexial Binding's (goods 1033) description (FMG 20) and story (FMG 24) say it keeps souls."""
     bnd = sf.Bnd3(raw_plain)
     old = {fid: fmg_strings(bnd_entry(bnd, eid=fid)['data']) for fid in NEXIAL_OLD_SHA}
+    if japanese():
+        print("  item texts: the Japan disc, the Nexial Binding's texts stay as they are")
+        return raw_plain
     for fid, sha in NEXIAL_OLD_SHA.items():
         if translation() and old[fid].get(1033) is not None and \
                 hashlib.sha256(old[fid][1033].encode('utf-8')).hexdigest() != sha:
             print("  item texts: %s translation installed, the Nexial Binding's texts stay as translated" % translation())
             return raw_plain
-        assert old[fid].get(1033) and hashlib.sha256(old[fid][1033].encode('utf-8')).hexdigest() == sha, \
+        assert old[fid].get(1033) and hashlib.sha256(old[fid][1033].encode('utf-8')).hexdigest() in \
+            (sha, NEXIAL_ASIA_SHA.get(fid)), \
             ('not the tested item texts (NA English)', fid)
     for fid, text in nexial_texts({k: v[1033] for k, v in old.items()}).items():
         e = bnd_entry(bnd, eid=fid)
@@ -390,11 +397,17 @@ def menu_msg(raw_plain):
     bnd = sf.Bnd3(raw_plain)
     e = bnd_entry(bnd, eid=30)                     # event texts
     old = fmg_strings(e['data'])
-    if translation():   # a translation (translations/): the same slots; the boss prompts stay English
-        assert old.get(10010710) and all(old.get(k) is None for k in TEXTS), 'not the tested event text slots'
+    # the Japan disc (an earlier build) still has an online notice in the first slot (10010700, "you can now invade
+    # the demon's area"); it is only shown online, so the boss prompt takes its place there
+    taken = [k for k in TEXTS if old.get(k) is not None] if japanese() else []
+    if translation() or japanese():   # a translation (translations/) / Japan: the same slots; prompts in English
+        assert old.get(10010710) and taken in ([], [10010700]) and \
+            all(old.get(k) is None for k in TEXTS if k not in taken), 'not the tested event text slots'
     else:
         assert old.get(10010710) == 'Return to the Nexus?', 'not the tested event texts (NA English)'
-    e['data'] = fmg_set(e['data'], TEXTS)
+    if taken:
+        e['data'] = fmg_replace(e['data'], {k: TEXTS[k] for k in taken})
+    e['data'] = fmg_set(e['data'], {k: v for k, v in TEXTS.items() if k not in taken})
     new = fmg_strings(e['data'])
     assert all(new[k] == v for k, v in TEXTS.items()) and all(new[k] == v for k, v in old.items() if k not in TEXTS)
     return bnd.write()
@@ -539,6 +552,28 @@ def link_tree(src, dst):
                 shutil.copy2(os.path.join(d, f), tp)
 
 
+def eng_dir(kind):
+    """The English text / font folder: NA_ENGLISH on the USA / Europe discs, ASIA_ENGLISH on the Asia one; the
+    Japan disc has only Japanese text, in the folder itself ('')."""
+    return next((d for d in ('NA_ENGLISH', 'ASIA_ENGLISH') if os.path.isdir(os.path.join(GAME, USR, kind, d))),
+                '' if japanese() else 'NA_ENGLISH')
+
+
+def japanese():
+    """The Japan disc (BCJS-30022): MSG/menu.msgbnd and no English folder. The boss prompts are added in English
+    there too (as over a translation); the Nexial Binding's texts stay as they are."""
+    m = os.path.join(GAME, USR, 'MSG')
+    return not any(os.path.isdir(os.path.join(m, d)) for d in ('NA_ENGLISH', 'ASIA_ENGLISH')) and \
+        os.path.isfile(os.path.join(m, 'menu.msgbnd.dcx'))
+
+
+def param_bnd():
+    """gameparamna.parambnd on the USA / Europe discs, gameparam.parambnd on the Asia one."""
+    d = os.path.join(GAME, USR, 'PARAM', 'GAMEPARAM')
+    return next((b for b in ('gameparamna.parambnd', 'gameparam.parambnd') if os.path.isfile(os.path.join(d, b + '.dcx'))),
+                'gameparamna.parambnd')
+
+
 def put(dst, rel, data):
     """Replace one file of the copy: remove it first (a hard link shared with game/), then write."""
     before = rd(os.path.join(GAME, rel)) if os.path.isfile(os.path.join(GAME, rel)) else None
@@ -572,20 +607,20 @@ def build(dst):
         rel = os.path.join(USR, 'MAP', 'MAPSTUDIO', m + '.msb')
         put(dst, rel, msb_points(rd(os.path.join(GAME, rel)), wants))
     print('  maps: %d boss warp points on their fog gates' % len(POINTS))
-    mrel = os.path.join(USR, 'MSG', 'NA_ENGLISH', 'menu.msgbnd')
+    mrel = os.path.join(USR, 'MSG', eng_dir('MSG'), 'menu.msgbnd')
     plain, info = sf.dcx_decompress(rd(os.path.join(GAME, mrel + '.dcx')))
     new = menu_msg(plain)
     put(dst, mrel + '.dcx', sf.dcx_compress(new, info))
     if os.path.isfile(os.path.join(GAME, mrel)):
         put(dst, mrel, new)
     print('  texts: %d added' % len(TEXTS))
-    irel = os.path.join(USR, 'MSG', 'NA_ENGLISH', 'item.msgbnd')
+    irel = os.path.join(USR, 'MSG', eng_dir('MSG'), 'item.msgbnd')
     plain, info = sf.dcx_decompress(rd(os.path.join(GAME, irel + '.dcx')))
     new = item_msg(plain)
     put(dst, irel + '.dcx', sf.dcx_compress(new, info))
     if os.path.isfile(os.path.join(GAME, irel)):
         put(dst, irel, new)
-    prel = os.path.join(USR, 'PARAM', 'GAMEPARAM', 'gameparamna.parambnd')
+    prel = os.path.join(USR, 'PARAM', 'GAMEPARAM', param_bnd())
     plain, info = sf.dcx_decompress(rd(os.path.join(GAME, prel + '.dcx')))
     new = shops(plain)
     put(dst, prel + '.dcx', sf.dcx_compress(new, info))

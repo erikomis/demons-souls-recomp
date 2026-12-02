@@ -27,8 +27,10 @@ import errno
 import glob
 import json
 import os
+import re
 import shlex
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -77,6 +79,8 @@ DEFAULTS = {
     'easy': False,             # DES_EASY: attacks that hit the player take half the HP (NOTES fix 164)
     'gpu_clock': '800',        # Steam Deck: MHz or auto
     'lto': False,
+    'coop': 'off',             # off | host | join (docs/COOP.md; not with boss rush)
+    'coop_join': '',           # Join: the host's join code or address (DES_COOP_JOIN, passed as typed)
     'language': 'en',          # an id from translations/translations.py list (en, fr, ar, ...)
 }
 STEPS = ['deps', 'venv', 'game', 'decrypt', 'toolkit', 'lift', 'build']
@@ -98,6 +102,270 @@ def save_conf(c):
     with open(tmp, 'w') as f:
         json.dump(c, f, indent=2)
     os.replace(tmp, CONF)
+
+
+# Co-op join codes (project/ds_joincode.cpp, docs/COOP.md): the host's internet address as four words, one per
+# byte. The same list, in the same order, as WORDS in ds_joincode.cpp -- never reorder or change it, or a code
+# would mean another address to another version. Each word has its own first three letters.
+JOIN_WORDS = (
+    'acorn', 'actor', 'adult', 'album', 'alien', 'alley', 'amber', 'anchor', 'angel', 'ankle', 'apple', 'apron',
+    'arena', 'armor', 'arrow', 'atlas', 'attic', 'autumn', 'bacon', 'badge', 'bagel', 'baker', 'bamboo', 'banjo',
+    'barrel', 'basin', 'beach', 'berry', 'bison', 'blade', 'bloom', 'board', 'bonus', 'booth', 'bottle', 'bread',
+    'brick', 'bronze', 'brush', 'bubble', 'bucket', 'bugle', 'butter', 'cabin', 'cactus', 'camel', 'candle',
+    'carpet', 'castle', 'cedar', 'cello', 'chalk', 'cherry', 'chief', 'circle', 'clock', 'cobra', 'comet', 'copper',
+    'coral', 'cotton', 'cougar', 'crayon', 'cricket', 'crown', 'crystal', 'cuckoo', 'cupcake', 'curtain', 'daisy',
+    'dancer', 'delta', 'denim', 'desert', 'diamond', 'dinner', 'dolphin', 'donkey', 'dragon', 'dream', 'drum',
+    'eagle', 'earth', 'echo', 'eclipse', 'elbow', 'ember', 'emerald', 'engine', 'falcon', 'feather', 'fern',
+    'fiddle', 'finch', 'flame', 'flute', 'fog', 'forest', 'fossil', 'fox', 'frost', 'fudge', 'galaxy', 'garden',
+    'gecko', 'ghost', 'giant', 'ginger', 'glacier', 'globe', 'goat', 'gold', 'gorilla', 'grape', 'guitar', 'hammer',
+    'harbor', 'hawk', 'hazel', 'helmet', 'hero', 'hippo', 'hockey', 'honey', 'hornet', 'hotel', 'husky', 'iceberg',
+    'igloo', 'indigo', 'island', 'ivory', 'jacket', 'jaguar', 'jelly', 'jewel', 'jigsaw', 'jungle', 'kayak',
+    'kettle', 'kite', 'koala', 'ladder', 'lagoon', 'lake', 'lantern', 'lemon', 'leopard', 'lettuce', 'lily', 'lion',
+    'lizard', 'lobster', 'lotus', 'magnet', 'mango', 'maple', 'marble', 'meadow', 'melon', 'mirror', 'mitten',
+    'monkey', 'moon', 'motor', 'muffin', 'mushroom', 'nectar', 'needle', 'nest', 'noodle', 'nutmeg', 'oak', 'oasis',
+    'ocean', 'olive', 'onion', 'orbit', 'orchid', 'otter', 'owl', 'oyster', 'paddle', 'panda', 'paper', 'parrot',
+    'peach', 'pebble', 'pencil', 'pepper', 'piano', 'pickle', 'pigeon', 'pillow', 'pirate', 'planet', 'plum',
+    'pocket', 'polar', 'pony', 'poppy', 'potato', 'prism', 'puffin', 'pumpkin', 'puzzle', 'quail', 'quilt', 'rabbit',
+    'radar', 'rainbow', 'raven', 'rhino', 'ribbon', 'river', 'robin', 'rocket', 'rose', 'ruby', 'saddle', 'salmon',
+    'sandal', 'saturn', 'scarf', 'seal', 'shark', 'shell', 'silver', 'sketch', 'sled', 'snail', 'spider', 'spoon',
+    'squid', 'statue', 'stone', 'sugar', 'summer', 'sunset', 'swan', 'tablet', 'tango', 'temple', 'thunder', 'tiger',
+    'tomato', 'topaz', 'torch', 'tulip', 'turtle', 'umbrella', 'unicorn', 'valley', 'velvet', 'violin', 'vulture',
+)
+
+
+def joincode_encode(ip):
+    """'a.b.c.d' -> 'word-word-word-word' (ds_joincode_encode); '' when ip is not an IPv4 address."""
+    p = (ip or '').split('.')
+    if len(p) != 4 or not all(x.isdigit() and x.isascii() and int(x) <= 255 for x in p):
+        return ''
+    return '-'.join(JOIN_WORDS[int(x)] for x in p)
+
+
+def joincode_decode(text):
+    """As ds_joincode_decode: (1, 'a.b.c.d') when text is a code (any case; words separated by '-', ' ', '_' or
+    ','; a word may be its first three letters or more), (0, '') when it is not one (an address or a host name --
+    anything with a '.', digit or ':', or four words of which fewer than three are code words: the game uses it as
+    it is), (-1, '') when three of four words are code words and one is not (a typo)."""
+    words, cur = [], ''
+    for ch in list(text or '') + [None]:     # None: the end, which closes the last word
+        if ch and ch.isascii() and ch.isalpha():
+            if len(words) == 4 or len(cur) >= 15:      # five words or a long one: not a code
+                return 0, ''
+            cur += ch.lower()
+            continue
+        if ch and ch not in '- _,\t':           # a digit, '.', ':' or the like: an address or a host name
+            return 0, ''
+        if cur:
+            words.append(cur)
+            cur = ''
+    if len(words) != 4:
+        return 0, ''
+    idx = [next((i for i, full in enumerate(JOIN_WORDS) if len(w) >= 3 and full.startswith(w)), -1) for w in words]
+    known = sum(i >= 0 for i in idx)
+    if known < 4:   # three code words and one that is not: a typo; fewer: a host name of four words
+        return (-1, '') if known >= 3 else (0, '')
+    return 1, '.'.join(str(i) for i in idx)
+
+
+def coop_on(c):
+    """Co-op is on unless Boss rush is the game: the two do not mix, and play.sh ignores DES_COOP with boss rush."""
+    return c['coop'] in ('host', 'join') and c['game'] != 'bossrush'
+
+
+def coop_problem(c):
+    """Why Join cannot start with what is in the box (None: it can): a join code (spaces between its words are
+    fine, the game reads it, ds_coop.cpp) or one address, as the Windows launcher checks: not empty, no commas or
+    semicolons (a list), no spaces in an address."""
+    if not coop_on(c) or c['coop'] != 'join':
+        return None
+    host = (c['coop_join'] or '').strip()
+    if not host:
+        return ("Co-op: Join needs the host's join code.\n\nType it in the box next to Co-op. The host's launcher "
+                "shows it when Co-op is set to Host.")
+    if ',' in host or ';' in host:
+        return "Co-op: give one join code or address for the host, without commas or semicolons:\n\n" + host
+    rc, _ = joincode_decode(host)
+    if rc < 0:
+        return ("Co-op: That join code has a word that isn't one of the code words: check the spelling.\n\n"
+                + host)
+    if rc == 0 and any(ch.isspace() for ch in host):
+        return "Co-op: give one address for the host, without spaces:\n\n" + host
+    return None
+
+
+def local_ipv4():
+    """This machine's IPv4 addresses, for the host to tell the other player: no loopback, and no 169.254 (a
+    self-assigned address when there is no network, which nobody else can reach). From `ip -4 -o addr`; without
+    it, the address a UDP socket would send from (connect() sends nothing) and what the host name resolves to."""
+    out = []
+
+    def add(ip):
+        if ip and not ip.startswith('127.') and not ip.startswith('169.254.') and ip != '0.0.0.0' and ip not in out:
+            out.append(ip)
+    try:
+        r = subprocess.run(['ip', '-4', '-o', 'addr', 'show', 'up'], stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, text=True, timeout=2)
+        for line in r.stdout.splitlines():
+            f = line.split()
+            if 'inet' in f[:-1]:
+                add(f[f.index('inet') + 1].split('/')[0])
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        pass
+    if not out:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u:
+                u.connect(('8.8.8.8', 80))
+                add(u.getsockname()[0])
+        except OSError:
+            pass
+        try:
+            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+                add(info[4][0])
+        except OSError:
+            pass
+    return out
+
+
+def _xml_val(text, tag):
+    """The text of the first <tag> (any namespace prefix) in a router's description or SOAP reply. Those never nest
+    an element inside the few tags read here, so a search stands in for an XML parser, as in ds_upnp.cpp."""
+    m = re.search(r'<(?:\w+:)?%s(?:\s[^>]*)?>([^<]*)</(?:\w+:)?%s>' % (tag, tag), text)
+    return m.group(1).strip() if m else ''
+
+
+def _router_ip_upnp(timeout):
+    """The router's outside IPv4 by UPnP IGD, the same steps as project/ds_upnp.cpp: SSDP search, the description
+    the router names, its WANIPConnection / WANPPPConnection service, GetExternalIPAddress. Only reads."""
+    import urllib.parse
+    import urllib.request
+    # the router is on the LAN: never through an http_proxy from the environment
+    _NO_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    locs = []
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+    try:
+        s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)   # the router is one hop away
+        for _ in range(2):   # UDP: say it twice in case one search is lost
+            for st in ('urn:schemas-upnp-org:device:InternetGatewayDevice:1',
+                       'urn:schemas-upnp-org:device:InternetGatewayDevice:2',
+                       'urn:schemas-upnp-org:service:WANIPConnection:1',
+                       'urn:schemas-upnp-org:service:WANPPPConnection:1'):
+                s.sendto(('M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: "ssdp:discover"\r\n'
+                          'MX: 1\r\nST: %s\r\n\r\n' % st).encode(), ('239.255.255.250', 1900))
+            end = time.monotonic() + 0.7
+            while time.monotonic() < end:
+                s.settimeout(max(0.01, end - time.monotonic()))
+                try:
+                    data = s.recv(2048).decode('latin-1')
+                except socket.timeout:
+                    break
+                m = re.search(r'^LOCATION:\s*(\S+)', data, re.I | re.M)
+                if m and m.group(1) not in locs:
+                    locs.append(m.group(1))
+            if locs:
+                break
+    finally:
+        s.close()
+    for loc in locs:
+        if not loc.startswith('http://'):
+            continue
+        try:
+            with _NO_PROXY.open(loc, timeout=timeout) as r:
+                desc = r.read(256 * 1024).decode('utf-8', 'replace')
+        except (OSError, ValueError):
+            continue
+        base = _xml_val(desc, 'URLBase') or loc
+        services = []
+        for sv in re.findall(r'<service>(.*?)</service>', desc, re.S):
+            kind, ctl = _xml_val(sv, 'serviceType'), _xml_val(sv, 'controlURL')
+            rank = (0 if ':service:WANIPConnection:2' in kind else 1 if ':service:WANIPConnection:1' in kind else
+                    2 if ':service:WANPPPConnection:1' in kind else -1)
+            if rank >= 0 and ctl:
+                services.append((rank, kind, urllib.parse.urljoin(base, ctl)))
+        # A router with both an IP and a PPP service usually has one connected: the first that knows its address.
+        for _, kind, url in sorted(services):
+            body = ('<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
+                    's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body>'
+                    '<u:GetExternalIPAddress xmlns:u="%s"></u:GetExternalIPAddress></s:Body></s:Envelope>' % kind)
+            req = urllib.request.Request(url, data=body.encode(), headers={
+                'Content-Type': 'text/xml; charset="utf-8"', 'SOAPAction': '"%s#GetExternalIPAddress"' % kind})
+            try:
+                with _NO_PROXY.open(req, timeout=timeout) as r:
+                    ip = _xml_val(r.read(64 * 1024).decode('utf-8', 'replace'), 'NewExternalIPAddress')
+            except (OSError, ValueError):
+                continue
+            if addr_class(ip) != 'invalid':
+                return ip
+    return ''
+
+
+def _router_ip_natpmp(timeout):
+    """The router's outside IPv4 by NAT-PMP (RFC 6886: opcode 0 to UDP 5351 on the default gateway), for routers
+    without UPnP IGD, as ds_upnp.cpp falls back to. Only reads."""
+    gw = ''
+    try:
+        with open('/proc/net/route') as f:
+            for line in f.read().splitlines()[1:]:
+                p = line.split()
+                if len(p) > 3 and p[1] == '00000000' and int(p[3], 16) & 2:   # default route, via a gateway
+                    gw = socket.inet_ntoa(struct.pack('<I', int(p[2], 16)))
+                    break
+    except (OSError, ValueError, IndexError):
+        pass
+    if not gw:
+        return ''
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.settimeout(timeout)
+        s.sendto(b'\x00\x00', (gw, 5351))
+        data, src = s.recvfrom(64)
+        if src[0] == gw and len(data) >= 12 and data[:2] == b'\x00\x80' and data[2:4] == b'\x00\x00':
+            return socket.inet_ntoa(data[8:12])
+    except OSError:
+        pass
+    finally:
+        s.close()
+    return ''
+
+
+def addr_class(ip):
+    """'public', 'private' (10/8, 172.16/12, 192.168/16, 127/8, 169.254/16, 0/8: the router is behind another
+    one), 'shared' (100.64/10: the provider shares one address among customers, CGNAT) or 'invalid', as
+    ds_upnp_classify in project/ds_upnp.cpp."""
+    try:
+        v = struct.unpack('!I', socket.inet_aton(ip))[0] if ip and ip.count('.') == 3 else 0
+    except OSError:
+        v = 0
+    if v == 0:
+        return 'invalid'
+    if v >> 22 == (100 << 2 | 1):
+        return 'shared'
+    if (v >> 24 in (10, 127, 0) or v >> 20 == (172 << 4 | 1) or v >> 16 == (192 << 8 | 168) or
+            v >> 16 == (169 << 8 | 254)):
+        return 'private'
+    return 'public'
+
+
+def router_external_ip(timeout=3.0):
+    """The router's outside (public) IPv4, which the join code spells for a friend over the internet: UPnP IGD, else
+    NAT-PMP; '' when no router answers. Blocks for a few seconds at most: run it off Tk's thread."""
+    try:
+        return _router_ip_upnp(timeout) or _router_ip_natpmp(min(timeout, 1.0))
+    except OSError:
+        return ''
+
+
+ROLE_SWAP = ("Your connection can't host over the internet. Ask your friend to host, then pick Join and type "
+             "their code.")
+
+
+def internet_text(ip):
+    """The Co-op row's internet part for router_external_ip()'s answer: the join code for a public address, else
+    the role swap -- no router answered (UPnP off, or none), the provider shares one address (CGNAT, 100.64/10)
+    or the router is behind another one (a private outside address): a friend cannot reach this host, but this
+    player can join theirs (only the host needs open ports)."""
+    if addr_class(ip) == 'public':
+        return 'Join code: ' + joincode_encode(ip)
+    return ROLE_SWAP
 
 
 def lang_game(c):
@@ -167,7 +435,8 @@ def play_env(c, lang_env=None):
     e['DES_FULLSCREEN'] = '1' if c['fullscreen'] else '0'
     e['DES_MOVIES'] = '1' if c['movies'] else '0'
     e['DES_ASYNC_SHADERS'] = '1' if c['async_shaders'] else '0'
-    for k in ('DES_GAME', 'DES_BOSS_RUSH', 'DES_BR_SOULS', 'DES_SKIP_INTRO', 'DES_GOD', 'DES_EASY', 'DES_OMNIROLL', 'DES_MANA_REGEN'):
+    for k in ('DES_GAME', 'DES_BOSS_RUSH', 'DES_BR_SOULS', 'DES_SKIP_INTRO', 'DES_GOD', 'DES_EASY', 'DES_OMNIROLL', 'DES_MANA_REGEN',
+              'DES_COOP', 'DES_COOP_JOIN'):
         e.pop(k, None)
     if c['game'] == 'bossrush':
         e['DES_BOSS_RUSH'] = '1'
@@ -185,6 +454,12 @@ def play_env(c, lang_env=None):
         e['DES_GOD'] = '1'
     if c['easy']:
         e['DES_EASY'] = '1'
+    # Co-op: play.sh makes game_coop and its saves (coop/); Host runs the matchmaking server in this game, Join
+    # connects to the host's address.
+    if coop_on(c):
+        e['DES_COOP'] = c['coop']
+        if c['coop'] == 'join' and (c['coop_join'] or '').strip():
+            e['DES_COOP_JOIN'] = c['coop_join'].strip()
     if DECK:
         e['DES_GPU_CLOCK'] = c['gpu_clock'] or '800'
     return e
@@ -194,6 +469,10 @@ def play_now(c):
     """--play: start the game with the saved settings, no window."""
     if not os.access(EXE, os.X_OK):
         print('The native build is not there yet: run linux/native/install.sh first.')
+        return 1
+    bad = coop_problem(c)
+    if bad:
+        print(bad)
         return 1
     # The language first (NOTES fix 162): install or remove a translation when the setting asks for it, and play
     # only when that worked. When translations.py cannot run, the game plays in English.
@@ -419,6 +698,8 @@ def main_window(steam=False):
         'easy': tk.BooleanVar(value=conf['easy']),
         'gpu_clock': tk.StringVar(value=conf['gpu_clock']),
         'lto': tk.BooleanVar(value=conf['lto']),
+        'coop': tk.StringVar(value=conf['coop'] if conf['coop'] in ('off', 'host', 'join') else 'off'),
+        'coop_join': tk.StringVar(value=conf['coop_join']),
         'language': tk.StringVar(value=conf['language']),
     }
     row = 0
@@ -490,6 +771,80 @@ def main_window(steam=False):
     ttk.Label(opts, text='Character name').grid(row=row, column=0, sticky='w', pady=2)
     ttk.Entry(opts, textvariable=v['name'], width=24).grid(row=row, column=1, sticky='w')
     row += 1
+    # Co-op (docs/COOP.md): Host shows the join code and this machine's addresses where Join has the box for the
+    # host's join code (or address: the game turns a code back into the address, ds_coop.cpp).
+    ttk.Label(opts, text='Co-op').grid(row=row, column=0, sticky='w', pady=2)
+    cr = ttk.Frame(opts)
+    cr.grid(row=row, column=1, sticky='we')
+    coop_radios = [ttk.Radiobutton(cr, text=txt, value=val, variable=v['coop'])
+                   for val, txt in (('off', 'Off'), ('host', 'Host'), ('join', 'Join'))]
+    for rb in coop_radios:
+        rb.pack(side='left', padx=(0, 10))
+    coop_join = ttk.Entry(cr, textvariable=v['coop_join'], width=34)    # the host's join code, or address[:port]
+    coop_info = ttk.Label(cr, text='')      # Host: this machine's addresses (selectable text would need an Entry)
+    row += 1
+    coop_net = ttk.Label(opts, text='', wraplength=440, justify='left')   # Host: the join code, or the role swap
+    coop_net.grid(row=row, column=1, sticky='w')
+    row += 1
+    coop_hint = ttk.Label(opts, text='', foreground='#555')
+    coop_hint.grid(row=row, column=1, sticky='w')
+    row += 1
+
+    # The router's answer takes a second or two (SSDP, then HTTP), so it is asked on a thread and shown when it
+    # comes; it is kept for a minute so flipping Host on and off does not ask the router every time.
+    net = {'text': '', 'at': -1e9, 'asking': False}
+
+    def show_internet(text):
+        net.update(text=text, at=time.monotonic(), asking=False)
+        coop_net.configure(text=text)
+
+    def ask_internet():
+        if net['asking']:
+            return
+        if time.monotonic() - net['at'] < 60:
+            coop_net.configure(text=net['text'])
+            return
+        net['asking'] = True
+        coop_net.configure(text='Join code: asking the router...')
+
+        def worker():
+            text = internet_text(router_external_ip())
+            try:
+                root.after(0, show_internet, text)
+            except RuntimeError:     # the window closed while the router was being asked
+                pass
+        threading.Thread(target=worker, daemon=True).start()
+
+    def update_coop(*_):
+        """The Co-op row: the address box for Join, this machine's addresses for Host, and a line under them.
+        Boss rush greys it out, as play.sh ignores co-op then."""
+        c = v['coop'].get()
+        rush = v['game'].get() == 'bossrush'
+        for rb in coop_radios:
+            rb.state(['disabled'] if rush else ['!disabled'])
+        coop_join.state(['disabled'] if rush else ['!disabled'])
+        if c == 'join':
+            coop_join.pack(side='left', padx=(6, 0))
+        else:
+            coop_join.pack_forget()
+        if c == 'host' and not rush:
+            ips = local_ipv4()
+            coop_info.configure(text='Same Wi-Fi: ' + ', '.join(ips) if ips else 'This computer is not on a network')
+            coop_info.pack(side='left', padx=(6, 0))
+            ask_internet()
+            coop_net.grid()
+        else:
+            coop_info.pack_forget()
+            coop_net.grid_remove()
+        coop_hint.configure(text='Not with Boss rush: pick another game to play co-op.' if rush else
+                            ('Over the internet: forward TCP+UDP 36100 and UDP 3658, or use Tailscale'
+                             if os.environ.get('DES_COOP_UPNP', '').startswith('0') else
+                             'The game opens its ports on your router by itself (UPnP)') if c == 'host' else
+                            'Join code or address (e.g. amber-tiger-lake-moon)' if c == 'join' else
+                            'Play together: one of you hosts, the other joins with the host\'s join code.')
+    update_coop()
+    v['coop'].trace_add('write', update_coop)
+    v['game'].trace_add('write', update_coop)
     for key, txt in (('fullscreen', 'Start in fullscreen (F11 or Alt+Enter switches in the game)'),
                      ('movies', 'Play movies'),
                      ('async_shaders', 'Compile new shaders in the background (brief pop-in instead of a stutter)'),
@@ -627,6 +982,10 @@ def main_window(steam=False):
             return
         if not os.access(EXE, os.X_OK):
             return open_installer()
+        bad = coop_problem(current())
+        if bad:
+            messagebox.showerror('Demon\'s Souls', bad)
+            return
         c = current()
         game = lang_game(c)
         if lang['game'] != game:    # not listed yet for this folder (rare: the listing runs at start)

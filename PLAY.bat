@@ -34,6 +34,8 @@ rem Uses the build SETUP.bat / BUILD.bat make (port\build_opt).
 rem DemonsSoulsLauncher.exe runs this file with the choices from its window as these variables;
 rem DES_LAUNCHER=1 (set by it) skips the pauses: the launcher reports errors itself.
 setlocal
+rem Python tools read and write UTF-8 whatever the Windows code page (on a Japanese cp932 PC the lift failed)
+set "PYTHONUTF8=1"
 rem In a network folder (\\server\share\..., GitHub #45) cmd cannot cd: pushd gives the share a drive
 rem letter while this window is open, and this file runs again from there.
 if not "%~d0"=="\\" goto :ds_local
@@ -63,11 +65,59 @@ set "DES_BOSS_RUSH_DIR=%D%\bossrush"
 if not exist "%D%\.venv\Scripts\python.exe" goto boss_rush_failed
 "%D%\.venv\Scripts\python.exe" "%D%\tools\make_boss_rush.py" || goto boss_rush_failed
 :no_boss_rush
+rem DES_COOP=host or join (the launcher's Co-op, docs/COOP.md): seamless co-op. game_coop, which tools\make_coop.py
+rem makes from game\ (hard links), and saves of its own in coop\gamedata -- a copy of your normal saves the first
+rem time, so a session never touches them. Host: this game is the server (TCP + UDP port 36100, and the game's own
+rem UDP port 3658); the other player joins with this PC's address. Join: DES_COOP_JOIN=<the host's address>.
+rem Co-op is off (DES_COOP and DES_COOP_JOIN cleared) with boss rush, which does not mix with it, and when
+rem DES_COOP is anything but host / join. The address the player typed is only tested with "if defined" and
+rem copied with set "..." outside any ( ) block, so a ) or a space in it cannot break this script.
+if not defined DES_COOP goto coop_off
+if "%DES_BOSS_RUSH%"=="1" goto coop_off
+if /i "%DES_COOP%"=="host" goto coop_on
+if /i "%DES_COOP%"=="join" goto coop_on
+:coop_off
+set "DES_COOP="
+set "DES_COOP_JOIN="
+goto no_coop
+:coop_on
+if /i not "%DES_COOP%"=="host" if not defined DES_COOP_JOIN goto coop_no_address
+if not exist "%D%\.venv\Scripts\python.exe" goto coop_failed
+"%D%\.venv\Scripts\python.exe" "%D%\tools\make_coop.py" || goto coop_failed
+set "DES_GAME=game_coop"
+set "PS3_TITLE=Demon's Souls (ps3recomp) - Co-op"
+rem The first time: a copy of the normal saves, made in coop\gamedata.tmp and renamed when it is complete, so a
+rem copy cut short (full disk) is never taken for the co-op saves. No normal saves yet: the game makes the folder.
+if exist "%D%\coop\gamedata" goto coop_saves_ok
+if not exist "%D%\gamedata" goto coop_saves_ok
+if exist "%D%\coop\gamedata.tmp" rmdir /s /q "%D%\coop\gamedata.tmp"
+if exist "%D%\coop\gamedata.tmp" goto coop_copy_failed
+xcopy /e /i /q /y "%D%\gamedata" "%D%\coop\gamedata.tmp" >nul
+rem (without /b, xcopy copies what a junction or symlinked gamedata points to, not the link)
+rem xcopy: 0 = copied, 1 = no files to copy (empty saves folder), 2 or more = failed
+if errorlevel 2 goto coop_copy_failed
+if not exist "%D%\coop\gamedata.tmp" goto coop_saves_ok
+ren "%D%\coop\gamedata.tmp" gamedata
+if not exist "%D%\coop\gamedata" goto coop_copy_failed
+:coop_saves_ok
+set "PS3_GAMEDATA_ROOT=%D%\coop\gamedata"
+set "PS3_NET_ONLINE=1"
+set "DES_COOP_AUTO=1"
+set "DES_COOP_MAILBOX="
+rem The server connection is retried in the background: the guest may start before the host.
+set "PSNR_RECONNECT=1"
+set "PS3_NP_ONLINE_ID=%DES_NAME%"
+if not defined PS3_NP_ONLINE_ID set "PS3_NP_ONLINE_ID=%USERNAME%"
+set "PSNR_SERVER=%DES_COOP_JOIN%"
+if /i "%DES_COOP%"=="host" set "PSNR_SERVER=127.0.0.1"
+:no_coop
 set "PS3_HDD0_ROOT=%D%\hdd0"
 set "PS3_HDD1_ROOT=%D%\hdd1"
 set "RSX_LIVE_DRAW=1"
 set "GCM_NO_TITLE_RECYCLE=1"
 set "PS3_NP_STRICT_OFFLINE=1"
+rem Co-op is online (DES_COOP is cleared above when co-op is off).
+if defined DES_COOP set "PS3_NP_STRICT_OFFLINE="
 set "SPU_INTERP_UNLIFTED=1"
 set "PS3_DEV_FLASH=%D%\no_flash"
 set "SPURS_JC_EVENTS=0"
@@ -80,6 +130,11 @@ set "PAD_SCRIPT="
 rem Sound: threads start in PS3 priority order. Without it the audio notify queue (created by a
 rem higher-priority thread) is read before it exists and the game stays silent (NOTES fix 29).
 set "PS3_PRIO_START=1"
+rem Power saving (the launcher's "Power saving (laptops)", GitHub issue #59): the SPU command dispatcher sleeps
+rem whenever its queue is empty instead of keeping a core busy (adaptive by default: it spins only while busy).
+rem Cooler and quieter on a laptop, up to ~6 percent fewer frames in the heaviest areas. SPU_DISPQ_WAIT set by
+rem hand wins (0 = always spin, 1 = always sleep, 2 = adaptive).
+if "%DES_POWER_SAVE%"=="1" if not defined SPU_DISPQ_WAIT set "SPU_DISPQ_WAIT=1"
 rem Even frame pacing (fix 37): when the game falls behind it renders two frames back to back;
 rem this spaces their presents out instead of showing them a millisecond apart (judder).
 set "LD_PRESENT_PACE=0.85"
@@ -261,6 +316,24 @@ rem Custom frame rate N (31-240): 2 vblanks per game frame, guest clock N/30 (at
 rem 60 fps and uncapped modes), shortest adaptive step 1/N above 60. When the monitor's refresh is a
 rem whole multiple of N every frame stays up the same number of refreshes (vsync, even pacing);
 rem otherwise vsync is off, which is smooth on a G-Sync / FreeSync screen and may tear on others.
+:coop_no_address
+echo.
+echo Co-op: Join needs the host's address. Type it in the launcher's Co-op box (the host sees theirs there).
+if not defined DES_LAUNCHER pause
+exit /b 1
+:coop_copy_failed
+if exist "%D%\coop\gamedata.tmp" rmdir /s /q "%D%\coop\gamedata.tmp"
+echo.
+echo Co-op: your saves could not be copied to coop\gamedata (is the disk full?). Your normal saves are untouched.
+echo Free some disk space and start again, or set Co-op to Off in the launcher to play alone.
+if not defined DES_LAUNCHER pause
+exit /b 1
+:coop_failed
+echo.
+echo Co-op: game_coop could not be made from your game files (the messages above say why). Run SETUP.bat
+echo if it asks for it, or set Co-op to Off in the launcher to play alone.
+if not defined DES_LAUNCHER pause
+exit /b 1
 :boss_rush_failed
 echo.
 echo Boss rush: game_bossrush could not be made from your game files (the messages above say why). Run SETUP.bat

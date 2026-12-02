@@ -273,7 +273,7 @@ diff -ruN a/recompiled/ppu_recomp_009.cpp b/recompiled/ppu_recomp_009.cpp
  } while(0)
  
  /* Each lifted function opens with PPU_MM_SNAP; its loads and stores use that
-@@ -38897,8 +38899,502 @@
+@@ -38897,8 +38899,659 @@
          return;
  }
  
@@ -392,9 +392,166 @@ diff -ruN a/recompiled/ppu_recomp_009.cpp b/recompiled/ppu_recomp_009.cpp
 +extern "C" int br_take_souls(void);
 +extern "C" void br_souls_done(int n);
 +volatile int g_des_title_shown;
++/* Co-op step 1 (PORT PATCH, project/ds_coop.cpp, DES_COOP=host|guest): the host's session key goes to the other
++ * copy through a file, and the guest joins with it. Both ends run the game's own code from func_003A1700, the
++ * sign-summon handler: netmgr = *(*(*(TOC-0x79AC) - 0x7F98)); host 0x3A1D70-0x3A1DF8 (key from func_0052C2D8 ->
++ * func_00E00D10, valid by func_00DFE110, written as join type -1 + func_00DFE2F0 into a 0x200-byte writer);
++ * guest 0x3A2510-0x3A2CD8 / 0x3A3320 (a reader over the bytes, the s32 join type, SetJoinType func_002107B8,
++ * func_00DFE9F8 + func_00DFF0D0 rebuild the key, func_0053CFE8(netmgr, key) joins, func_00DFE768 frees the key).
++ * Run with the stack pointer moved 0x1000 below this function's frame and every register restored afterwards. */
++extern "C" int coop_mode(void);
++extern "C" int coop_poll(void);
++extern "C" void coop_export(const unsigned char* p, unsigned n, unsigned room_hi, unsigned room_lo);
++extern "C" unsigned coop_import(unsigned char* p, unsigned cap);
++extern "C" void coop_join_result(int rc);
++extern "C" void coop_host_pos(int blk, const float* xyz);
++extern "C" int coop_guest_host_pos(int* blk, float* xyz);
++extern "C" void coop_guest_blk(int blk);
++extern "C" int coop_souls_fix(int now);
++extern "C" unsigned coop_pad_inject(void);
++extern "C" void coop_my_name(const unsigned short* own);
++static void des_coop_step(ppu_context* ctx) {
++    PPU_MM_SNAP
++    if (!coop_mode()) return;
++    /* every change of the player's souls, in the log next to the script lines (souls: see the boss rush block below) */
++    { static int32_t last = -1;
++      const uint32_t t8 = vm_read32((uint32_t)ctx->gpr[2] - 0x788C);
++      const uint32_t q1 = t8 ? vm_read32(t8 - 0x8000) : 0, q2 = q1 ? vm_read32(q1) : 0;
++      const uint32_t pd = q2 ? vm_read32(q2 + 0x8) : 0;
++      if (pd) { const int32_t now = (int32_t)vm_read32(pd + 0x78);
++        if (now != last) { if (last >= 0) fprintf(stderr, "[coop] souls %d -> %d\n", last, now); last = now; }
++        const int keep = coop_souls_fix(now);
++        if (keep >= 0) { vm_write32(pd + 0x78, (uint32_t)keep); last = keep;
++            fprintf(stderr, "[coop] souls put back: %d -> %d (the load on the way to the host)\n", now, keep); } } }
++    /* Where the guest arrives. The summon reload puts a phantom at its sign's position; this join has no sign,
++     * so the guest landed at the map's origin (0, y, 0), outside the level. The host leaves its position in the
++     * mailbox; a guest that finds itself within 3 m of the origin while a join is under way is put next to it. */
++    { uint32_t chr = 0; int blk = -1; float xyz[3];
++      if (des_player_where(ctx, &chr, &blk, xyz)) {
++          if (coop_mode() == 1) coop_host_pos(blk, xyz);
++          else { int hb = -1; float hp[3];
++              coop_guest_blk(blk);
++              const int got = coop_guest_host_pos(&hb, hp);       /* 1 arriving, 2 getting up after going down */
++              if (got && (got == 2 || xyz[0] * xyz[0] + xyz[2] * xyz[2] < 9.0f) &&
++                  hp[0] * hp[0] + hp[2] * hp[2] >= 9.0f) {
++                  hp[0] += 1.0f;
++                  des_player_place(ctx, chr, hp);
++                  fprintf(stderr, "[coop] guest placed at the host: %.2f %.2f %.2f, map %d,%d (was %.2f %.2f %.2f, map %d,%d)\n",
++                          hp[0], hp[1], hp[2], (hb >> 8) & 0xFF, hb & 0xFF, xyz[0], xyz[1], xyz[2], (blk >> 8) & 0xFF, blk & 0xFF); } } } }
++    /* Character names (ds_coop.cpp): this player's own, PlayerGameData +0x90 (UTF-16BE, 16 units) of
++     * GameDataMan = [[[TOC-0x788C]-0x8000]] +8, goes to the other player; the remote ones are swapped where the
++     * session update writes them (func_005277C0, ppu_recomp_036.cpp). */
++    { const uint32_t t8 = vm_read32((uint32_t)ctx->gpr[2] - 0x788C);
++      const uint32_t q1 = t8 ? vm_read32(t8 - 0x8000) : 0, gdm = q1 ? vm_read32(q1) : 0;
++      const uint32_t pd = gdm ? vm_read32(gdm + 0x8) : 0;
++      if (pd) {
++          unsigned short own[17];
++          for (int i = 0; i < 16; i++) own[i] = (unsigned short)(vm_read8(pd + 0x90 + 2 * i) << 8 | vm_read8(pd + 0x90 + 2 * i + 1));
++          own[16] = 0;
++          coop_my_name(own); } }
++    { const unsigned pad = coop_pad_inject();      /* the "has left" box: see ds_coop.cpp */
++      if (pad != ~0u) g_ps3_pad_inject = pad; }
++    if (!coop_poll()) return;
++    const uint32_t t = vm_read32((uint32_t)ctx->gpr[2] - 0x79AC);
++    const uint32_t p = t ? vm_read32(t - 0x7F98) : 0;
++    const uint32_t nm = p ? vm_read32(p) : 0;
++    static uint32_t said_nm = 1;
++    if (nm != said_nm) { fprintf(stderr, "[coop] netmgr 0x%08X\n", nm); said_nm = nm; }
++    if (!nm) return;
++    const uint32_t h8 = vm_read32(nm + 0x8), st = vm_read32(nm + 0x9C), md = vm_read8(nm + 0x98);
++    ppu_context save = *ctx;
++    const uint32_t old_sp = (uint32_t)ctx->gpr[1];
++    const uint32_t sp = (old_sp - 0x1000) & ~0xFu;
++    vm_write64(sp, old_sp);                            /* back chain */
++    ctx->gpr[1] = sp;
++    const uint32_t reader = sp + 0x100, key = sp + 0x1F0, writer = sp + 0x300, buf = sp + 0x600, tmp = sp + 0x70;
++    if (coop_mode() == 1) {
++        /* No session yet: create one the way the sign-touch handler does (func_003A1160 -> func_00540D90(netmgr,
++         * f1 = *(TOC table - 0x7F90)) at 0x3A1218); it returns 1 once the host's session is up. */
++        if (!h8) {
++            const uint32_t tt = vm_read32((uint32_t)save.gpr[2] - 0x79AC);
++            const uint32_t fw = tt ? vm_read32(tt - 0x7F90) : 0; float f; memcpy(&f, &fw, 4);
++            ctx->gpr[3] = nm; ctx->fpr[1] = f; ctx->lr = 0x0001B8D0;
++            func_00540D90(ctx); DRAIN_TRAMPOLINE(ctx);
++            static int said_rc = -2;
++            const int rc = (int)(ctx->gpr[3] & 0xFF);
++            if (rc != said_rc) {
++                fprintf(stderr, "[coop] host create session -> %d (netmgr +8 0x%08X state %u, f1 %.3f)\n", rc,
++                        vm_read32(nm + 0x8), vm_read32(nm + 0x9C), (double)f);
++                said_rc = rc; }
++            ctx->gpr[1] = sp; ctx->gpr[2] = save.gpr[2];
++        }
++        ctx->gpr[3] = nm; ctx->lr = 0x0001B8D0;
++        func_0052C2D8(ctx); DRAIN_TRAMPOLINE(ctx);
++        ctx->gpr[4] = (uint32_t)ctx->gpr[3]; ctx->gpr[3] = key; ctx->gpr[2] = save.gpr[2];
++        func_00E00D10(ctx); DRAIN_TRAMPOLINE(ctx);
++        ctx->gpr[3] = key; ctx->gpr[2] = save.gpr[2];
++        func_00DFE110(ctx); DRAIN_TRAMPOLINE(ctx);
++        const int valid = (int)(ctx->gpr[3] & 0xFF);
++        static int said_valid = -1;
++        if (valid != said_valid) {
++            fprintf(stderr, "[coop] host key %s (netmgr +8 0x%08X state %u mode %u)\n",
++                    valid ? "valid" : "not valid yet", h8, st, md);
++            said_valid = valid; }
++        if (valid) {
++            ctx->gpr[3] = writer; ctx->gpr[4] = buf; ctx->gpr[5] = 0x200; ctx->gpr[2] = save.gpr[2];
++            func_00A8BEA8(ctx); DRAIN_TRAMPOLINE(ctx);
++            vm_write32(tmp, 0xFFFFFFFFu);
++            ctx->gpr[3] = writer; ctx->gpr[4] = tmp; ctx->gpr[5] = 4; ctx->gpr[2] = save.gpr[2];
++            func_00A8BCE0(ctx); DRAIN_TRAMPOLINE(ctx);
++            ctx->gpr[3] = key; ctx->gpr[4] = writer; ctx->gpr[2] = save.gpr[2];
++            func_00DFE2F0(ctx); DRAIN_TRAMPOLINE(ctx);
++            ctx->gpr[3] = writer; ctx->gpr[2] = save.gpr[2];
++            func_00A8B9D0(ctx); DRAIN_TRAMPOLINE(ctx);
++            const uint32_t n = (uint32_t)ctx->gpr[3];
++            if (n > 0 && n <= 0x200) {
++                unsigned char b[0x200];
++                for (uint32_t i = 0; i < n; i++) b[i] = (unsigned char)vm_read8(buf + i);
++                coop_export(b, n, vm_read32(key + 8), vm_read32(key + 12));
++            } else fprintf(stderr, "[coop] host key length %u?\n", n);
++        }
++        /* func_00E00D10 deep-copies the key into the game's 1 MB network heap (0x18A00000): free that copy, as the
++         * guest branch does. Without this every poll (once a second) leaked ~0x180 bytes, the heap ran out after
++         * about 30 minutes, the game then created and left a room every second and finally stalled (2026-11-29). */
++        ctx->gpr[3] = key; ctx->gpr[2] = save.gpr[2];
++        func_00DFE768(ctx); DRAIN_TRAMPOLINE(ctx);
++    } else {
++        unsigned char b[0x200];
++        const unsigned n = coop_import(b, sizeof b);
++        fprintf(stderr, "[coop] guest join: key %u bytes, netmgr +8 0x%08X state %u mode %u\n", n, h8, st, md);
++        if (n >= 4) {
++            for (unsigned i = 0; i < n; i++) vm_write8(buf + i, b[i]);
++            ctx->gpr[3] = reader; ctx->gpr[4] = buf; ctx->gpr[5] = n; ctx->lr = 0x0001B8D0;
++            func_00A8B770(ctx); DRAIN_TRAMPOLINE(ctx);
++            vm_write32(tmp, 0xFFFFFFFFu);
++            ctx->gpr[3] = reader; ctx->gpr[4] = tmp; ctx->gpr[5] = 4; ctx->gpr[2] = save.gpr[2];
++            func_00A8B580(ctx); DRAIN_TRAMPOLINE(ctx);
++            const int32_t jt = (int32_t)vm_read32(tmp);
++            ctx->gpr[3] = (uint64_t)(int64_t)jt; ctx->gpr[2] = save.gpr[2];
++            func_002107B8(ctx); DRAIN_TRAMPOLINE(ctx);
++            ctx->gpr[3] = key; ctx->gpr[2] = save.gpr[2];
++            func_00DFE9F8(ctx); DRAIN_TRAMPOLINE(ctx);
++            ctx->gpr[3] = key; ctx->gpr[4] = reader; ctx->gpr[2] = save.gpr[2];
++            func_00DFF0D0(ctx); DRAIN_TRAMPOLINE(ctx);
++            const int ok = (int)(ctx->gpr[3] & 0xFF);
++            int rc = -1;
++            if (ok) {
++                ctx->gpr[3] = nm; ctx->gpr[4] = key; ctx->gpr[2] = save.gpr[2];
++                func_0053CFE8(ctx); DRAIN_TRAMPOLINE(ctx);
++                rc = (int)(ctx->gpr[3] & 0xFF);
++            } else fprintf(stderr, "[coop] guest: the key did not read back (join type %d)\n", jt);
++            ctx->gpr[3] = key; ctx->gpr[2] = save.gpr[2];
++            func_00DFE768(ctx); DRAIN_TRAMPOLINE(ctx);
++            fprintf(stderr, "[coop] guest: join type %d, room %08X%08X\n", jt, vm_read32(key + 8), vm_read32(key + 12));
++            coop_join_result(rc);
++        }
++    }
++    *ctx = save;
++}
  void func_0001B8D0(ppu_context* ctx) {
      PPU_MM_SNAP
 +    br_step();
++    des_coop_step(ctx);
 +    /* Boss rush starting souls (project/ds_boss_rush.cpp): added to the player's game data, souls at +0x78.
 +     * That struct = *(*(*(TOC[-0x788C] - 0x8000)) + 8), as func_00414F88 -> func_00224B10 (soul level). */
 +    { const int add = br_take_souls();
@@ -1164,6 +1321,41 @@ diff -ruN a/recompiled/ppu_recomp_019.cpp b/recompiled/ppu_recomp_019.cpp
  } while(0)
  
  /* Each lifted function opens with PPU_MM_SNAP; its loads and stores use that
+@@ -1930,6 +1932,7 @@
+         goto loc_00199E94;
+ }
+ 
++extern "C" int coop_mode(void);   /* project/ds_coop.cpp */
+ void func_00199EF8(ppu_context* ctx) {
+     PPU_MM_SNAP
+         uint64_t _cs_29 = ctx->gpr[29];
+@@ -1954,6 +1957,26 @@
+         ctx->gpr[9] = ctx->gpr[11] + (int64_t)(8);
+ loc_00199F3C:
+         ctx->gpr[3] = ppc_rldicl(ctx->gpr[9], 0, 32);
++        /* Co-op (PORT PATCH, project/ds_coop.cpp): with DES_COOP set there is no login server -- skip StartLogin
++         * (func_005687C0) and the "Logging into the server" box (0xC3B5) and go to state 0x14, where the game
++         * takes the login as done (func_00197A88: online mode on, then state 0x15). */
++        if (coop_mode()) {
++            fprintf(stderr, "[coop] login skipped: state 6 -> 0x14\n");
++            ctx->gpr[3] = (int64_t)(int32_t)(0x11);
++            ctx->gpr[4] = (int64_t)(int32_t)(0);
++            ctx->lr = 0x00199F54; func_00720F50(ctx); DRAIN_TRAMPOLINE(ctx);
++            ctx->gpr[3] = (int64_t)(int32_t)(-1);
++            ctx->gpr[4] = (int64_t)(int32_t)(-1);
++            ctx->lr = 0x00199F64; func_007216D0(ctx); DRAIN_TRAMPOLINE(ctx);
++            ctx->gpr[0] = (int64_t)(int32_t)(0x14);
++            vm_write32(ctx->gpr[29] + 0x8, ctx->gpr[0]);
++            ctx->gpr[0] = vm_read64(ctx->gpr[1] + 0xA0);
++            ctx->gpr[29] = _cs_29;
++            ctx->gpr[31] = _cs_31;
++            ctx->lr = ctx->gpr[0];
++            ctx->gpr[1] = ctx->gpr[1] + (int64_t)(0x90);
++            return;
++        }
+         ctx->lr = 0x00199F44; func_005687C0(ctx); DRAIN_TRAMPOLINE(ctx);
+         /* nop */;
+         ctx->gpr[3] = (int64_t)(int32_t)(0x11);
 diff -ruN a/recompiled/ppu_recomp_020.cpp b/recompiled/ppu_recomp_020.cpp
 --- a/recompiled/ppu_recomp_020.cpp	2026-10-31 08:09:10.797354000 -0700
 +++ b/recompiled/ppu_recomp_020.cpp	2026-10-31 08:09:16.464832500 -0700
@@ -1745,6 +1937,37 @@ diff -ruN a/recompiled/ppu_recomp_036.cpp b/recompiled/ppu_recomp_036.cpp
  } while(0)
  
  /* Each lifted function opens with PPU_MM_SNAP; its loads and stores use that
+@@ -32352,6 +32354,7 @@
+         { g_trampoline_fn = (void(*)(void*))func_00527650; return; }
+ }
+ 
++extern "C" int coop_name_map(const unsigned short* in, unsigned short* out);   /* ds_coop.cpp */
+ void func_005277C0(ppu_context* ctx) {
+     PPU_MM_SNAP
+         uint64_t _cs_15 = ctx->gpr[15];
+@@ -32601,6 +32604,22 @@
+         ctx->gpr[0] = (int64_t)(int32_t)(0);
+         ctx->gpr[29] = ctx->gpr[29] + ctx->gpr[9];
+         vm_write16(ctx->gpr[29] + 0x8, ctx->gpr[0]);
++        {   /* Co-op (ds_coop.cpp coop_name_map): the online name just copied into this remote player's
++             * PlayerGameData +0x90 becomes the owner's character name, here where the game writes it (every
++             * session update), so everything that reads or compares +0x90 sees one name. Co-op phantoms only
++             * (+0x8C 0 or 1). r29 + 8 is the terminator, r24 the length in UTF-16 units. */
++            const uint32_t dst = (uint32_t)(ctx->gpr[29] + 0x8 - 2 * (uint32_t)ctx->gpr[24]);
++            if (vm_read32(dst - 0x90 + 0x8C) <= 1) {
++                unsigned short w[17], r[17];
++                for (int i = 0; i < 16; i++) w[i] = (unsigned short)(vm_read8(dst + 2 * i) << 8 | vm_read8(dst + 2 * i + 1));
++                w[16] = 0;
++                if (coop_name_map(w, r)) {
++                    int i = 0;
++                    for (; i < 16 && r[i]; i++) { vm_write8(dst + 2 * i, (uint8_t)(r[i] >> 8)); vm_write8(dst + 2 * i + 1, (uint8_t)r[i]); }
++                    vm_write8(dst + 2 * i, 0); vm_write8(dst + 2 * i + 1, 0);
++                }
++            }
++        }
+         ctx->gpr[29] = ppc_rldicl(ctx->gpr[17], 0, 32);
+         ctx->gpr[0] = vm_read32(ctx->gpr[29] + 0x18);
+         { uint64_t a = (uint32_t)ctx->gpr[0]; uint64_t b = (uint64_t)0x7; uint32_t cr_val = ((a < b) ? 8 : (a > b) ? 4 : 2) | ((ctx->xer >> 31) & 1u); ctx->cr = (ctx->cr & ~(0xFu << 0)) | (cr_val << 0); }
 diff -ruN a/recompiled/ppu_recomp_037.cpp b/recompiled/ppu_recomp_037.cpp
 --- a/recompiled/ppu_recomp_037.cpp	2026-10-31 08:09:11.439172500 -0700
 +++ b/recompiled/ppu_recomp_037.cpp	2026-10-31 08:09:17.269300300 -0700
@@ -1763,6 +1986,20 @@ diff -ruN a/recompiled/ppu_recomp_037.cpp b/recompiled/ppu_recomp_037.cpp
  } while(0)
  
  /* Each lifted function opens with PPU_MM_SNAP; its loads and stores use that
+@@ -45012,8 +45014,13 @@
+         { g_trampoline_fn = (void(*)(void*))func_00568400; return; }
+ }
+ 
++extern "C" int coop_mode(void);                 /* project/ds_coop.cpp */
++extern "C" void coop_logged_in_from(unsigned lr);
+ void func_00568400(ppu_context* ctx) {
+     PPU_MM_SNAP
++    /* Co-op (PORT PATCH): with DES_COOP set the player counts as logged in (there is no server; the request
++     * queue's own gate, I+0x19C, stays shut so nothing is sent). Callers logged once each. */
++    if (coop_mode()) { coop_logged_in_from((unsigned)ctx->lr); ctx->gpr[3] = 1; return; }
+         ctx->gpr[0] = vm_read8(ctx->gpr[3] + 0xA);
+         ctx->gpr[9] = (int64_t)(int32_t)(0);
+         { int64_t a = (int32_t)ctx->gpr[0]; int64_t b = (int64_t)0; uint32_t cr_val = ((a < b) ? 8 : (a > b) ? 4 : 2) | ((ctx->xer >> 31) & 1u); ctx->cr = (ctx->cr & ~(0xFu << 0)) | (cr_val << 0); }
 diff -ruN a/recompiled/ppu_recomp_038.cpp b/recompiled/ppu_recomp_038.cpp
 --- a/recompiled/ppu_recomp_038.cpp	2026-10-31 08:09:11.475296300 -0700
 +++ b/recompiled/ppu_recomp_038.cpp	2026-10-31 08:09:17.315358000 -0700
@@ -2707,11 +2944,14 @@ diff -ruN a/recompiled/ppu_recomp_068.cpp b/recompiled/ppu_recomp_068.cpp
  } while(0)
  
  /* Each lifted function opens with PPU_MM_SNAP; its loads and stores use that
-@@ -14788,8 +14790,29 @@
+@@ -14788,8 +14790,41 @@
          return;
  }
  
 +extern "C" void br_lua_line(const char* line);   /* project/ds_boss_rush.cpp */
++extern "C" int coop_mode(void);                   /* project/ds_coop.cpp */
++extern "C" double coop_lua_query(const char* q);
++void func_00C9E5B0(ppu_context* ctx);             /* lua_pushnumber(L, f1) */
  void func_00C02C78(ppu_context* ctx) {
      PPU_MM_SNAP
 +    /* DES_LUA_PRINT=1 (PORT DEBUG): the game registers this as the scripts' print() and it
@@ -2721,7 +2961,11 @@ diff -ruN a/recompiled/ppu_recomp_068.cpp b/recompiled/ppu_recomp_068.cpp
 +     * run timer (project/ds_boss_rush.cpp). */
 +    { static int on = -1, br = -1; if (on < 0) on = getenv("DES_LUA_PRINT") ? 1 : 0;
 +      if (br < 0) { const char* e = getenv("DES_BOSS_RUSH"); br = e && *e && *e != '0'; }
-+      if (on || br) { const ppu_context save = *ctx; const uint32_t L = (uint32_t)ctx->gpr[3];
++      /* DES_COOP (co-op): print("COOPQ <question>") is the co-op script module asking the port something
++       * (project/ds_coop.cpp keeps what must live through a map load, which script globals and rolled-back event
++       * flags do not). The answer is a number, pushed with lua_pushnumber (0xC9E5B0), and print returns 1. */
++      static int co = -1; if (co < 0) co = coop_mode() ? 1 : 0;
++      if (on || br || co) { const ppu_context save = *ctx; const uint32_t L = (uint32_t)ctx->gpr[3];
 +        ctx->lr = 0x00C02C78; func_00C9E170(ctx); DRAIN_TRAMPOLINE(ctx);
 +        const int n = (int)(int32_t)ctx->gpr[3]; char line[600]; size_t k = 0;
 +        for (int i = 1; i <= n && i <= 8; i++) {
@@ -2733,7 +2977,12 @@ diff -ruN a/recompiled/ppu_recomp_068.cpp b/recompiled/ppu_recomp_068.cpp
 +          else for (uint32_t a = sp; k < sizeof line - 1; a++) { const char c = (char)vm_read8(a); if (!c) break; line[k++] = c; } }
 +        line[k] = 0; if (on) fprintf(stderr, "[lua] %s\n", line);
 +        if (br && !strncmp(line, "BRX ", 4)) br_lua_line(line + 4);
-+        *ctx = save; } }
++        *ctx = save;
++        if (co && !strncmp(line, "COOPQ ", 6)) {
++            ctx->fpr[1] = coop_lua_query(line + 6);
++            ctx->gpr[3] = L; ctx->lr = 0x00C02C78; func_00C9E5B0(ctx); DRAIN_TRAMPOLINE(ctx);
++            *ctx = save; ctx->gpr[3] = 1;
++            return; } } }
          uint64_t _cs_19 = ctx->gpr[19];
          uint64_t _cs_20 = ctx->gpr[20];
          uint64_t _cs_21 = ctx->gpr[21];

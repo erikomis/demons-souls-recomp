@@ -1,7 +1,8 @@
 # DemonsSoulsLauncher.app
 
 The launcher window for the macOS build: the counterpart of `project/launcher/` (DemonsSoulsLauncher.exe).
-One file of plain AppKit (`launcher.m`), nothing to install.
+One file of plain AppKit (`launcher.m`), plus the game's `project/ds_upnp.cpp` for the router's address and
+`project/ds_joincode.cpp` for the join codes; nothing to install.
 
 ```sh
 mac/launcher_native/build.sh        # -> DemonsSoulsLauncher.app in the port's folder
@@ -12,6 +13,13 @@ mac/launcher_native/build.sh        # -> DemonsSoulsLauncher.app in the port's f
 - Settings are kept in `launcher.ini` in the port's folder, in the Windows launcher's format. Keys only
   the Windows launcher has are left as they are; the Mac-only ones start with `mac_`.
 - PLAY sets the variables `mac/play.sh` reads and runs it. A non-zero exit offers a report.
+- Co-op (docs/COOP.md): `coop` (0 Off, 1 Host, 2 Join) and `coop_join` (the host's address), the same keys as
+  on Windows. PLAY sets `DES_COOP=host` / `join` and `DES_COOP_JOIN`; Host shows this Mac's IPv4 addresses and the
+  router's public one (`ds_upnp_external_ip`, asked off the main thread; a CGNAT or double-NAT address is shown
+  as "ask your friend to host" instead). Host shows the public address as a join code (four words, with a Copy
+  button); Join takes a code or an address, and turns a code with a misspelt word away before the game starts.
+  The game itself opens the ports on the router while it hosts (UPnP, else NAT-PMP).
+  With Boss rush as the game the Co-op setting is greyed out and not passed on.
 - Controls: `[controls]` in `launcher.ini`, the same action and key names as on Windows, so
   `tools/kbm_icons.py` draws the same button icons. Before each Play they are written as a
   `PS3_INPUT_MAP` file (`cache/launcher_input.toml`); its `[mouse]` section is copied from `mac/input.toml`.

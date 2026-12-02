@@ -12,7 +12,7 @@ Three kinds of choice:
     removing puts them back. Only one translation is installed at a time.
 
 `apply` prints one line per step and ends with "OK <id>" (exit 0), or prints the reason on stderr (exit 1).
-`list` prints {"disc": "US" | "EU" | null, "installed": <id> | null, "choices": [...]}, each choice
+`list` prints {"disc": "US" | "EU" | "ASIA" | "JAPAN" | null, "installed": <id> | null, "choices": [...]}, each choice
 {"id", "label", "kind", "env": {...}, "available": bool, "note": str}. The launcher shows the labels, keeps the id,
 sets "env" when it starts the game, and calls `apply <id>` before starting when the id is a translation that is not
 installed yet, or when a translation is installed and the choice is now something else.
@@ -34,6 +34,7 @@ sys.path.insert(0, os.path.join(ROOT, 'setup'))
 
 OFFICIAL_EU = [('fr', 'Français (French)'), ('de', 'Deutsch (German)'), ('es', 'Español (Spanish)'),
                ('it', 'Italiano (Italian)')]
+OFFICIAL_ASIA = [('ko', '한국어 (Korean)'), ('zh-t', '繁體中文 (Traditional Chinese)')]
 
 
 def disc_of(game):
@@ -65,11 +66,14 @@ def installed(game):
 
 def choices(game):
     disc = disc_of(game)
-    ch = [{'id': 'en', 'label': 'English', 'kind': 'original', 'env': {}, 'available': True, 'note': ''}]
-    if disc == 'EU':
-        for code, label in OFFICIAL_EU:
-            ch.append({'id': code, 'label': label, 'kind': 'official', 'env': {'PS3_LANG': code}, 'available': True,
-                       'note': 'On the European disc'})
+    # the original text: English, except on the Japan disc (Japanese only, whatever the system language)
+    ch = [{'id': 'en', 'label': '日本語 (Japanese)' if disc == 'JAPAN' else 'English', 'kind': 'original', 'env': {},
+           'available': True, 'note': ''}]
+    for d, langs, where in (('EU', OFFICIAL_EU, 'European'), ('ASIA', OFFICIAL_ASIA, 'Asian')):
+        if disc == d:
+            for code, label in langs:
+                ch.append({'id': code, 'label': label, 'kind': 'official', 'env': {'PS3_LANG': code},
+                           'available': True, 'note': f'On the {where} disc'})
     for t in translations():
         ok = disc is not None and t.get('disc') == disc
         label = f"{t['native']} ({t['name']})" if t.get('native') else t['name']

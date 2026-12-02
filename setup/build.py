@@ -24,6 +24,10 @@ usage: BUILD.bat [--jobs N] [ninja targets...]
 import glob, hashlib, json, os, re, shutil, subprocess, sys, tarfile, tempfile, threading, time, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import netcert                                                   # noqa: E402
+
+# Every Python tool this runs (the lifter, patch tools) reads and writes UTF-8, whatever the Windows code page:
+# with cp932 (Japanese) or similar the lift died writing an em dash (UnicodeEncodeError).
+os.environ.setdefault('PYTHONUTF8', '1')
 netcert.install()   # HTTPS on a fresh Windows: let Windows fetch missing root certificates (netcert.py)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -32,7 +36,8 @@ BUILD = os.path.join(ROOT, 'port', 'build_opt')
 # patches/: a folder updated (git pull, a new ZIP) but not rebuilt -- or whose rebuild failed or was
 # stopped -- would run the old exe with the new files (GitHub #4: a black screen at the title).
 BUILT = os.path.join(BUILD, 'built')
-PATCHES = ('ps3recomp-local.patch', 'lifted-code.patch', 'lifted-code-eu.patch')   # both releases' code edits
+PATCHES = ('ps3recomp-local.patch', 'lifted-code.patch', 'lifted-code-eu.patch',
+           'lifted-code-asia.patch', 'lifted-code-japan.patch')   # every release's code edits
 MIN_CLANG = 17
 EXE = '.exe' if os.name == 'nt' else ''
 XWIN_DIR = os.environ.get('DS_XWIN_DIR') or os.path.join(ROOT, 'deps', 'xwin')

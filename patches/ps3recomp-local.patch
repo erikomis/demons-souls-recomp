@@ -9873,6 +9873,311 @@ index 17e7c67..51a17d2 100644
  
      if (!s_osk_loaded)
          return CELL_OSK_ERROR_DIALOG_NOT_LOADED;
+diff --git a/libs/network/np_psnr.c b/libs/network/np_psnr.c
+index 8adba0ba..c5296110 100644
+--- a/libs/network/np_psnr.c
++++ b/libs/network/np_psnr.c
+@@ -117,26 +117,150 @@ int np_psnr_connected(void)
+     return s_client != NULL;
+ }
+ 
++/* PSNR_SERVER as host and port (36100 when it names none). */
++static void server_addr(char* host, size_t n, uint16_t* port)
++{
++    *port = 36100;
++    snprintf(host, n, "%s", getenv("PSNR_SERVER"));
++    char* colon = strrchr(host, ':');
++    if (colon) { *colon = 0; *port = (uint16_t)atoi(colon + 1); }
++}
++
++/* ---- Reconnect mode (PSNR_RECONNECT=1) ----
++ * Demon's Souls co-op (Host / Join): the server runs inside the HOST's game.
++ * A guest that starts before the host, or a host that restarts its game,
++ * would otherwise leave NP offline for the rest of the run. In this mode a
++ * failed first connect still lets the Matching2 context start -- its
++ * requests fail with NOT_CONNECTED / SERVER_NOT_AVAILABLE straight away while
++ * there is no connection, so nothing waits on them -- and one background
++ * thread connects, and retries every 2 s whenever s_client is NULL. The
++ * connect blocks (an address that drops packets holds it for the OS's TCP
++ * timeout, 20 s to 2 min), so in this mode even the first one runs on that
++ * thread, never on the title's thread that starts the context. */
++#define RECONNECT_MS 2000
++
++static char s_comm_id[32];
++static int  s_reconnect_started;   /* under LOCK */
++
++static int reconnect_mode(void)
++{
++    const char* v = getenv("PSNR_RECONNECT");
++    return v && *v && strcmp(v, "0") != 0;
++}
++
++static void sleep_ms(unsigned ms)
++{
++#ifdef _WIN32
++    Sleep(ms);
++#else
++    struct timespec ts = { (time_t)(ms / 1000), (long)(ms % 1000) * 1000000L };
++    nanosleep(&ts, NULL);
++#endif
++}
++
++static void nat_reset_locked(void);
++
++static void reconnect_loop(void)
++{
++    int said_name_taken = 0, said_waiting = 0;
++    for (int first = 1;; first = 0) {
++        if (!first) sleep_ms(RECONNECT_MS);
++        LOCK();
++        int need = s_client == NULL;
++        UNLOCK();
++        if (!need) continue;
++
++        char host[256];
++        uint16_t port;
++        uint32_t user_id = 0;
++        uint8_t ip[4] = {0};
++        server_addr(host, sizeof(host), &port);
++        psnr_client* c = psnr_connect(host, port, s_comm_id, np_psnr_online_id(),
++                                      np_psnr_p2p_port(), &user_id, ip);
++        if (!c && !said_waiting && psnr_connect_error() != PSNR_E_NAME_TAKEN) {
++            said_waiting = 1;
++            printf("[psnr] could not reach %s:%u yet -- retrying every %u s (co-op: the host's game may "
++                   "not be up)\n", host, port, RECONNECT_MS / 1000);
++        }
++        if (!c) {
++            /* The name stays ours to pick; a stale session of ours on a
++             * restarted host may hold it a moment -- keep trying, quietly. */
++            if (psnr_connect_error() == PSNR_E_NAME_TAKEN && !said_name_taken) {
++                said_name_taken = 1;
++                printf("[psnr] %s:%u: another player there is already \"%s\" -- still retrying "
++                       "(pick another with --username if it never clears)\n",
++                       host, port, np_psnr_online_id());
++            }
++            continue;
++        }
++        LOCK();
++        if (s_client) {          /* someone else got there first */
++            UNLOCK();
++            psnr_close(c);
++            continue;
++        }
++        s_client = c;
++        s_user_id = user_id;
++        /* A new connection is a new server session: probe it again so peers
++         * get this socket's endpoint, and forget peers from the old one. */
++        nat_reset_locked();
++        UNLOCK();
++        said_name_taken = said_waiting = 0;
++        printf("[psnr] connected (background) to %s:%u as \"%s\" (%s), user %u, seen from %u.%u.%u.%u, p2p port %u\n",
++               host, port, np_psnr_online_id(), s_comm_id, user_id, ip[0], ip[1], ip[2], ip[3],
++               np_psnr_p2p_port());
++    }
++}
++
++#ifdef _WIN32
++static DWORD WINAPI reconnect_thread(LPVOID arg) { (void)arg; reconnect_loop(); return 0; }
++#else
++static void* reconnect_thread(void* arg) { (void)arg; reconnect_loop(); return NULL; }
++#endif
++
++/* Caller holds LOCK. One thread per process, started the first time it is
++ * needed (a failed first connect, or a lost connection). */
++static void reconnect_start_locked(void)
++{
++    if (s_reconnect_started) return;
++    s_reconnect_started = 1;
++#ifdef _WIN32
++    HANDLE h = CreateThread(NULL, 0, reconnect_thread, NULL, 0, NULL);
++    if (h) CloseHandle(h);
++    else { s_reconnect_started = 0; printf("[psnr] could not start the reconnect thread\n"); }
++#else
++    pthread_t t;
++    if (pthread_create(&t, NULL, reconnect_thread, NULL) == 0) pthread_detach(t);
++    else { s_reconnect_started = 0; printf("[psnr] could not start the reconnect thread\n"); }
++#endif
++}
++
+ int np_psnr_connect(const char* comm_id)
+ {
+     char host[256];
+-    uint16_t port = 36100;
++    uint16_t port;
+     uint32_t user_id = 0;
+     uint8_t ip[4] = {0};
++    int retry = reconnect_mode();
+ 
+     if (!np_psnr_enabled()) return -1;
+     LOCK();
+     if (s_client || s_tried) {
+-        int r = s_client ? 0 : -1;
++        /* Reconnect mode: not connected yet is fine, the thread is on it. */
++        int r = s_client || retry ? 0 : -1;
+         UNLOCK();
+         return r;
+     }
+-    /* ponytail: one attempt per process; retry on the next context start if a
+-     * server that comes up late turns out to matter. */
++    /* ponytail: one attempt per process unless PSNR_RECONNECT is set (co-op). */
+     s_tried = 1;
+-    snprintf(host, sizeof(host), "%s", getenv("PSNR_SERVER"));
+-    char* colon = strrchr(host, ':');
+-    if (colon) { *colon = 0; port = (uint16_t)atoi(colon + 1); }
++    server_addr(host, sizeof(host), &port);
++    if (retry) {   /* co-op: connect on the background thread, never here (see above) */
++        snprintf(s_comm_id, sizeof(s_comm_id), "%s", comm_id);
++        reconnect_start_locked();
++        UNLOCK();
++        printf("[psnr] connecting to %s:%u in the background (co-op)\n", host, port);
++        return 0;
++    }
+ 
+     s_client = psnr_connect(host, port, comm_id, np_psnr_online_id(),
+                             np_psnr_p2p_port(), &user_id, ip);
+@@ -151,7 +275,7 @@ int np_psnr_connect(const char* comm_id)
+                "with --username. NP stays offline\n", host, port, np_psnr_online_id());
+     else
+         printf("[psnr] could not reach %s:%u -- NP stays offline\n", host, port);
+-    return s_client ? 0 : -1;
++    return s_client || retry ? 0 : -1;
+ }
+ 
+ uint32_t np_psnr_request(uint8_t type, const void* body, uint32_t len,
+@@ -237,6 +361,15 @@ static struct peer* peer_at(const uint8_t ip[4], uint16_t port)
+     return NULL;
+ }
+ 
++/* Callers hold LOCK. A fresh connection (reconnect mode): probe the new
++ * session right away and drop peers -- user ids belong to the old one. */
++static void nat_reset_locked(void)
++{
++    s_probed = 0;
++    s_next_probe = 0;
++    memset(s_peers, 0, sizeof(s_peers));
++}
++
+ void np_psnr_set_p2p_sender(np_psnr_p2p_send_fn fn)
+ {
+     s_p2p_send = fn;
+@@ -278,6 +411,17 @@ int np_psnr_p2p_filter(void* buf, uint32_t* len, uint8_t from_ip[4], uint16_t* f
+             drop = 0;
+         }
+         UNLOCK();
++        {   /* what comes in through the relay, per sender, every 30 s; and drops, which were silent */
++            static uint64_t said_at;
++            static unsigned got, dropped;
++            if (drop) dropped++; else got++;
++            const uint64_t now = nat_now_ms();
++            if (now - said_at > 30000 || (drop && dropped == 1)) {
++                said_at = now;
++                printf("[psnr] relay in: %u datagram(s) passed on, %u dropped (last from user %u%s)\n",
++                       got, dropped, from, drop ? ": not a peer we know" : "");
++            }
++        }
+         return drop;
+     }
+     if (psnr_probe_reply(buf, *len, ip, &port)) {
+@@ -295,6 +439,26 @@ int np_psnr_p2p_filter(void* buf, uint32_t* len, uint8_t from_ip[4], uint16_t* f
+     return 1;
+ }
+ 
++/* Demon's Souls co-op (Host / Join): the host runs the server inside its own game and reaches it over
++ * 127.0.0.1, so the server sees -- and hands others -- the host's P2P socket at 127.0.0.1. Anyone else
++ * reaches the host at the address they connected to the server with: use that. */
++void np_psnr_fix_peer_ip(uint8_t ip[4])
++{
++    uint8_t sip[4];
++    uint16_t sport;
++    if (ip[0] != 127 || !s_client) return;
++    psnr_server_addr(s_client, sip, &sport);
++    if (sip[0] != 127) memcpy(ip, sip, 4);
++}
++
++/* PSNR_FORCE_RELAY=1: every peer's datagrams through the relay (see np_psnr_punch) */
++static int force_relay(void)
++{
++    static int force = -1;
++    if (force < 0) { const char* f = getenv("PSNR_FORCE_RELAY"); force = f && *f == '1'; }
++    return force;
++}
++
+ void np_psnr_punch(uint32_t user, const uint8_t ip[4], uint16_t port)
+ {
+     if (user == s_user_id || !port) return;
+@@ -310,6 +474,11 @@ void np_psnr_punch(uint32_t user, const uint8_t ip[4], uint16_t port)
+             memcpy(p->ip, ip, 4);
+             p->port = port;
+             p->relay_stream = relay_stream;
++            /* PSNR_FORCE_RELAY (Demon's Souls co-op sets it): the relay from the first datagram. A peer reached
++             * first directly and then through the relay was two addresses to the title (a guest behind a carrier
++             * NAT arrived from the router's port 59018, then as its member address :3658): the handshake never
++             * completed. One path from the start keeps it one peer. */
++            if (force_relay()) p->relay_udp = 1;
+         }
+         if (!p->punches_left) {
+             p->punches_left = PUNCHES;
+@@ -410,7 +579,7 @@ static void nat_tick(void)
+             p->punches_left--;
+             p->next_punch = now + PUNCH_MS;
+         }
+-        if (!p->relay_udp && !p->heard_at && p->punched_at && now - p->punched_at > RELAY_AFTER &&
++        if (!p->relay_udp && (force_relay() || !p->heard_at) && p->punched_at && now - p->punched_at > RELAY_AFTER &&
+             psnr_relay_available(s_client)) {
+             p->relay_udp = 1;
+             printf("[psnr] nothing direct from %u.%u.%u.%u:%u; its datagrams go through the relay\n",
+@@ -435,9 +604,14 @@ void np_psnr_pump(void)
+         int r = psnr_poll(s_client, &m);
+         if (r < 0) {
+             /* Gone: fail every outstanding request so no title waits forever. */
+-            printf("[psnr] connection lost\n");
++            int retry = reconnect_mode();
++            if (retry) printf("[psnr] connection lost -- reconnecting every %u s\n", RECONNECT_MS / 1000);
++            else       printf("[psnr] connection lost\n");
+             psnr_close(s_client);
+             s_client = NULL;
++            /* Reconnect mode (co-op Host / Join): the host's game may just be
++             * restarting; the thread installs a new client when it is back. */
++            if (retry) reconnect_start_locked();
+             psnr_msg dead;
+             memset(&dead, 0, sizeof(dead));
+             for (int i = 0; i < PENDING_MAX; i++)
+diff --git a/libs/network/np_psnr.h b/libs/network/np_psnr.h
+index 4ff7831f..b3e7d2cf 100644
+--- a/libs/network/np_psnr.h
++++ b/libs/network/np_psnr.h
+@@ -9,7 +9,10 @@
+  * instance's P2P sockets bind. That port goes to peers through psnr; two
+  * instances on one machine need different values.
+  *
+- * One connection per process, made when the first NP context starts.
++ * One connection per process, made when the first NP context starts. With
++ * PSNR_RECONNECT=1 (Demon's Souls co-op Host / Join, where the server lives in
++ * the host's game) a failed or lost connection is retried every 2 s from a
++ * background thread; meanwhile requests fail at once (np_psnr_request: 0).
+  * Requests take a reply handler. np_psnr_pump(), called from
+  * cellSysutilCheckCallback, runs reply and push handlers on the title's own
+  * polling thread. That is where they queue guest callbacks, and the same
+@@ -27,7 +30,8 @@ extern "C" {
+ /* PS3_NET_ONLINE and PSNR_SERVER are both set. */
+ int np_psnr_enabled(void);
+ 
+-/* Connect (once) as this title. 0 if connected, -1 if not. */
++/* Connect (once) as this title. 0 if connected, -1 if not. In reconnect mode
++ * also 0 when not connected yet: the background thread keeps trying. */
+ int np_psnr_connect(const char* comm_id);
+ int np_psnr_connected(void);
+ 
+@@ -88,6 +92,9 @@ int  np_psnr_p2p_filter(void* buf, uint32_t* len, uint8_t from_ip[4], uint16_t*
+  * it a few times. Our own entry is skipped. */
+ void np_psnr_punch(uint32_t user, const uint8_t ip[4], uint16_t port);
+ 
++/* A peer the server lists at 127.0.0.1 is the server's own machine: use the server's address. */
++void np_psnr_fix_peer_ip(uint8_t ip[4]);
++
+ /* The relay (psnr docs/api.md, "Relay"), when psnr runs with -relay.
+  * - A peer that never answered our punches gets our datagrams through the
+  *   relay: np_psnr_p2p_route sends them there and returns 1; 0 means send
 diff --git a/libs/network/sceNp.c b/libs/network/sceNp.c
 index 125835bc..329f37f 100644
 --- a/libs/network/sceNp.c
@@ -9934,6 +10239,300 @@ index 5efd6f6..9a9d5b4 100644
  s32 sceNpManagerGetAccountAge(s32* age);
  
  /* Tickets, account region and network time. Every pointer is a guest
+diff --git a/libs/network/sceNpMatching2.c b/libs/network/sceNpMatching2.c
+index 6118ab16..797a54e3 100644
+--- a/libs/network/sceNpMatching2.c
++++ b/libs/network/sceNpMatching2.c
+@@ -377,6 +377,7 @@ static const u8* parse_member(m2_member* m, const u8* p, const u8* end, int* own
+     memcpy(m->online_id, p + 6, 16);
+     memcpy(m->ip, p + 22, 4);
+     m->port = psnr_get16(p + 26);
++    np_psnr_fix_peer_ip(m->ip);              /* the host on its own server: its real address */
+     np_psnr_punch(m->user, m->ip, m->port);   /* open our router toward them */
+     *owner = p[28];
+     u16 dl = psnr_get16(p + 29);
+diff --git a/libs/network/sysNet.c b/libs/network/sysNet.c
+index 87595f37..2012d43a 100644
+--- a/libs/network/sysNet.c
++++ b/libs/network/sysNet.c
+@@ -82,6 +82,7 @@ typedef struct {
+     int           p2p;      /* SOCK_DGRAM_P2P / SOCK_STREAM_P2P */
+     int           stream;   /* SOCK_STREAM or SOCK_STREAM_P2P */
+     uint16_t      vport;    /* the P2P vport it was bound to */
++    uint16_t      fwd_port; /* DGRAM_P2P: its private loopback port, which the vport hub forwards to; 0 = none */
+     int           listening;
+ } net_socket_slot;
+ 
+@@ -178,6 +179,7 @@ static int alloc_slot(host_socket_t fd)
+             s_sockets[i].p2p = 0;
+             s_sockets[i].stream = 0;
+             s_sockets[i].vport = 0;
++            s_sockets[i].fwd_port = 0;
+             s_sockets[i].listening = 0;
+             return i;
+         }
+@@ -289,10 +291,9 @@ int32_t sys_net_bnet_socket(int32_t domain, int32_t type, int32_t protocol)
+         case SYS_NET_SOCK_STREAM:
+         case SYS_NET_SOCK_STREAM_P2P: host_type = SOCK_STREAM; break;
+         case SYS_NET_SOCK_DGRAM:
+-        /* ponytail: a P2P socket is plain UDP/TCP on this instance's P2P port
+-         * (see bind), with no vport multiplexing: one DGRAM_P2P and any number
+-         * of STREAM_P2P sockets per instance, which is what titles use so far.
+-         * Two DGRAM_P2P sockets on different vports would need a demux layer. */
++        /* A P2P stream socket is plain TCP on this instance's P2P port (see
++         * bind). P2P datagram sockets share that one UDP port and are told
++         * apart by vport: the hub below. */
+         case SYS_NET_SOCK_DGRAM_P2P:  host_type = SOCK_DGRAM;  break;
+         default: return fail(SYS_NET_EINVAL);
+     }
+@@ -359,25 +360,133 @@ static int relayed_pending(int32_t s)
+  * title's own traffic. ponytail: the first one bound; titles have one. */
+ static int s_p2p_dgram = -1;
+ 
++/* The vport hub (Demon's Souls co-op). A console's P2P datagram sockets all use the one UDP port
++ * 3658 and are told apart by a 16-bit vport in sockaddr_in_p2p; Demon's Souls opens two, and the
++ * second bind on the same port failed, so the game left its room 20 ms after creating it.
++ *  - One host UDP socket per instance, the hub, is bound to the P2P port. Everything a
++ *    DGRAM_P2P socket sends goes out through it as  dst vport u16 | src vport u16 | payload
++ *    (big-endian), so the peer's port mapping is the hub's, as psnr reports it.
++ *  - Each guest DGRAM_P2P socket keeps its own host socket, bound to a loopback port of its own.
++ *    A thread reads the hub, gives psnr its own packets (np_psnr_p2p_filter), and forwards the
++ *    rest to the socket whose vport the header names, as
++ *    peer ip[4] | peer port u16 | src vport u16 | payload. recvfrom strips that. So poll,
++ *    select and nonblocking reads see a real socket with only that vport's traffic.
++ *  - A datagram for a vport nobody has bound is dropped, as on a console.
++ * Both ends are this runtime, so the header only has to agree with itself. */
++#define P2P_HUB_HDR 4
++#define P2P_FWD_HDR 8
++static host_socket_t s_hub_fd = HOST_INVALID_SOCKET;
++static uint16_t s_hub_fwd_from;       /* the loopback port the hub forwards from, host order */
++
+ static int p2p_send(const void* buf, uint32_t len, const uint8_t ip[4], uint16_t port)
+ {
+     struct sockaddr_in a;
+-    if (s_p2p_dgram < 0) return -1;
++    if (s_hub_fd == HOST_INVALID_SOCKET) return -1;
+     memset(&a, 0, sizeof(a));
+     a.sin_family = AF_INET;
+     memcpy(&a.sin_addr, ip, 4);
+     a.sin_port = htons(port);
+-    return (int)sendto(s_sockets[s_p2p_dgram].host_fd, (const char*)buf, (int)len, PS3_NET_HOST_SEND_FLAGS,
++    return (int)sendto(s_hub_fd, (const char*)buf, (int)len, PS3_NET_HOST_SEND_FLAGS,
+                        (struct sockaddr*)&a, sizeof(a));
+ }
+ 
++#ifdef _WIN32
++static DWORD WINAPI p2p_hub_thread(LPVOID arg)
++#else
++#include <pthread.h>
++static void* p2p_hub_thread(void* arg)
++#endif
++{
++    static uint8_t in[P2P_FWD_HDR + 65536];
++    host_socket_t out = socket(AF_INET, SOCK_DGRAM, 0);   /* forwards leave from a port recvfrom checks */
++    struct sockaddr_in me;
++    socklen_t mlen = sizeof(me);
++    (void)arg;
++    memset(&me, 0, sizeof(me));
++    me.sin_family = AF_INET;
++    me.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
++    if (out == HOST_INVALID_SOCKET || bind(out, (struct sockaddr*)&me, sizeof(me)) == HOST_SOCKET_ERROR ||
++        getsockname(out, (struct sockaddr*)&me, &mlen) == HOST_SOCKET_ERROR) {
++        printf("[sys_net] p2p hub: no forwarding socket\n");
++        return 0;
++    }
++    s_hub_fwd_from = ntohs(me.sin_port);
++    for (;;) {
++        struct sockaddr_in a;
++        socklen_t alen = sizeof(a);
++        uint8_t* dg = in + P2P_FWD_HDR - P2P_HUB_HDR;     /* so the forward header fits in front */
++        int n = (int)recvfrom(s_hub_fd, (char*)dg, 65536, 0, (struct sockaddr*)&a, &alen);
++        if (n == HOST_SOCKET_ERROR) {
++#ifdef _WIN32
++            Sleep(1);       /* WSAECONNRESET after a send to a closed port, and the like */
++#else
++            if (errno != EINTR) usleep(1000);
++#endif
++            continue;
++        }
++        uint32_t un = (uint32_t)n;
++        uint16_t port = ntohs(a.sin_port);
++        if (np_psnr_p2p_filter(dg, &un, (uint8_t*)&a.sin_addr, &port)) continue;   /* psnr's own */
++        if (un < P2P_HUB_HDR) continue;
++        const uint16_t dst = (uint16_t)(dg[0] << 8 | dg[1]);
++        const uint8_t src_hi = dg[2], src_lo = dg[3];
++        uint16_t fwd = 0;
++        for (int i = 1; i < SYS_NET_MAX_SOCKETS; i++)
++            if (s_sockets[i].in_use && s_sockets[i].fwd_port && s_sockets[i].vport == dst) { fwd = s_sockets[i].fwd_port; break; }
++        if (!fwd) {
++            static int said;
++            if (said < 8) { said++; printf("[sys_net] p2p hub: datagram for vport %u, which no socket has bound -- dropped\n", dst); }
++            continue;
++        }
++        memcpy(in, &a.sin_addr, 4);
++        in[4] = (uint8_t)(port >> 8); in[5] = (uint8_t)port;
++        in[6] = src_hi; in[7] = src_lo;
++        struct sockaddr_in to;
++        memset(&to, 0, sizeof(to));
++        to.sin_family = AF_INET;
++        to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
++        to.sin_port = htons(fwd);
++        sendto(out, (const char*)in, (int)(P2P_FWD_HDR + un - P2P_HUB_HDR), PS3_NET_HOST_SEND_FLAGS,
++               (struct sockaddr*)&to, sizeof(to));
++    }
++    return 0;
++}
++
++/* The hub, made on the first DGRAM_P2P bind and kept for the life of the process. */
++static int p2p_hub_start(void)
++{
++    struct sockaddr_in a;
++    if (s_hub_fd != HOST_INVALID_SOCKET) return 0;
++    host_socket_t fd = socket(AF_INET, SOCK_DGRAM, 0);
++    if (fd == HOST_INVALID_SOCKET) return -1;
++    memset(&a, 0, sizeof(a));
++    a.sin_family = AF_INET;
++    a.sin_addr.s_addr = htonl(INADDR_ANY);
++    a.sin_port = htons(np_psnr_p2p_port());
++    if (bind(fd, (struct sockaddr*)&a, sizeof(a)) == HOST_SOCKET_ERROR) { host_closesocket(fd); return -1; }
++    s_hub_fd = fd;
++#ifdef _WIN32
++    CloseHandle(CreateThread(NULL, 0, p2p_hub_thread, NULL, 0, NULL));
++#else
++    { pthread_t t; if (pthread_create(&t, NULL, p2p_hub_thread, NULL) == 0) pthread_detach(t); }
++#endif
++    for (int i = 0; i < 200 && !s_hub_fwd_from; i++) {       /* recvfrom checks this port */
++#ifdef _WIN32
++        Sleep(1);
++#else
++        usleep(1000);
++#endif
++    }
++    np_psnr_set_p2p_sender(p2p_send);
++    printf("[sys_net] p2p hub on port %u\n", np_psnr_p2p_port());
++    return 0;
++}
++
+ int32_t sys_net_bnet_close(int32_t s)
+ {
+     if (!valid_socket(s)) return fail(SYS_NET_EBADF);
+-    if (s == s_p2p_dgram) {
+-        s_p2p_dgram = -1;
+-        np_psnr_set_p2p_sender(NULL);
+-    }
++    if (s == s_p2p_dgram) s_p2p_dgram = -1;      /* the hub, and psnr's sender through it, stay */
++    s_sockets[s].fwd_port = 0;                   /* before the close: the hub must not forward to a reused port */
+     host_closesocket(s_sockets[s].host_fd);
+     s_sockets[s].in_use = 0;
+     return 0;
+@@ -389,6 +498,22 @@ int32_t sys_net_bnet_bind(int32_t s, const sys_net_sockaddr* addr, uint32_t addr
+     struct sockaddr_in a;
+     if (!valid_socket(s)) return fail(SYS_NET_EBADF);
+     if (read_sockaddr(EA(addr), &a)) return fail(SYS_NET_EINVAL);
++    if (s_sockets[s].p2p && !s_sockets[s].stream) {
++        /* A P2P datagram socket: its own loopback port, fed by the vport hub (above). */
++        socklen_t alen = sizeof(a);
++        s_sockets[s].vport = vm_read16(EA(addr) + 8);
++        if (p2p_hub_start()) return host_fail();
++        memset(&a, 0, sizeof(a));
++        a.sin_family = AF_INET;
++        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
++        if (bind(s_sockets[s].host_fd, (struct sockaddr*)&a, sizeof(a)) == HOST_SOCKET_ERROR ||
++            getsockname(s_sockets[s].host_fd, (struct sockaddr*)&a, &alen) == HOST_SOCKET_ERROR)
++            return host_fail();
++        s_sockets[s].fwd_port = ntohs(a.sin_port);
++        if (s_p2p_dgram < 0) s_p2p_dgram = s;
++        printf("[sys_net] bind(%d, p2p port %u vport %u)\n", s, np_psnr_p2p_port(), s_sockets[s].vport);
++        return 0;
++    }
+     if (s_sockets[s].p2p) {
+         /* P2P sockets live on this instance's P2P port (PS3_NET_P2P_PORT,
+          * default 3658), whatever port the title names: that is the port psnr
+@@ -426,10 +551,6 @@ int32_t sys_net_bnet_bind(int32_t s, const sys_net_sockaddr* addr, uint32_t addr
+     char ip[16];
+     printf("[sys_net] bind(%d, %s:%u%s)\n", s, ip_str(&a.sin_addr, ip), ntohs(a.sin_port),
+            s_sockets[s].p2p ? ", p2p" : "");
+-    if (s_sockets[s].p2p && !s_sockets[s].stream && s_p2p_dgram < 0) {
+-        s_p2p_dgram = s;
+-        np_psnr_set_p2p_sender(p2p_send);
+-    }
+     return 0;
+ }
+ 
+@@ -619,6 +740,26 @@ int32_t sys_net_bnet_sendto(int32_t s, const void* buf, uint32_t len, int32_t fl
+     if (!valid_socket(s)) return fail(SYS_NET_EBADF);
+     if (!to) return sys_net_bnet_send(s, buf, len, flags);   /* connected socket */
+     if (read_sockaddr(EA(to), &a)) return fail(SYS_NET_EINVAL);
++    if (s_sockets[s].p2p && !s_sockets[s].stream && s_sockets[s].fwd_port) {
++        /* through the hub, with the vports in front (see the hub) */
++        if (len > 65507u - P2P_HUB_HDR) return fail(SYS_NET_EMSGSIZE);
++        uint8_t stack[1536];
++        uint8_t* dg = len + P2P_HUB_HDR <= sizeof(stack) ? stack : (uint8_t*)malloc(len + P2P_HUB_HDR);
++        if (!dg) return fail(SYS_NET_ENOMEM);
++        const uint16_t dst = vm_read16(EA(to) + 8);
++        dg[0] = (uint8_t)(dst >> 8); dg[1] = (uint8_t)dst;
++        dg[2] = (uint8_t)(s_sockets[s].vport >> 8); dg[3] = (uint8_t)s_sockets[s].vport;
++        memcpy(dg + P2P_HUB_HDR, GUEST_PTR(EA(buf), const char*), len);
++        int n;
++        if (np_psnr_p2p_route(dg, len + P2P_HUB_HDR, (const uint8_t*)&a.sin_addr, ntohs(a.sin_port)))
++            n = (int)(len + P2P_HUB_HDR);             /* went through psnr's relay */
++        else
++            n = (int)sendto(s_hub_fd, (const char*)dg, (int)(len + P2P_HUB_HDR), PS3_NET_HOST_SEND_FLAGS,
++                            (struct sockaddr*)&a, sizeof(a));
++        if (dg != stack) free(dg);
++        if (net_trace()) trace("sendto", s, n, &a);
++        return n == HOST_SOCKET_ERROR ? host_fail() : (int32_t)len;
++    }
+     if (s_sockets[s].p2p && np_psnr_p2p_route(GUEST_PTR(EA(buf), const char*), len,
+                                              (const uint8_t*)&a.sin_addr, ntohs(a.sin_port)))
+         return (int32_t)len;   /* went through psnr's relay */
+@@ -646,6 +787,32 @@ int32_t sys_net_bnet_recvfrom(int32_t s, void* buf, uint32_t len, int32_t flags,
+     int n;
+     if (!valid_socket(s)) return fail(SYS_NET_EBADF);
+ 
++    if (s_sockets[s].p2p && !s_sockets[s].stream && s_sockets[s].fwd_port) {
++        /* what the hub forwarded: peer ip | peer port | src vport | payload */
++        static uint8_t in[P2P_FWD_HDR + 65536];     /* ponytail: one buffer, as the errno cell: titles read from one thread */
++        for (;;) {
++            if (would_block(s, flags, POLLIN)) return fail(SYS_NET_EWOULDBLOCK);
++            memset(&a, 0, sizeof(a));
++            alen = sizeof(a);
++            n = recvfrom(s_sockets[s].host_fd, (char*)in, (int)sizeof(in), host_recv_flags(flags),
++                         (struct sockaddr*)&a, &alen);
++            if (n == HOST_SOCKET_ERROR) return host_fail();
++            /* only the hub's forwards: anything else on this loopback port is not ours */
++            if (n >= P2P_FWD_HDR && a.sin_addr.s_addr == htonl(INADDR_LOOPBACK) && ntohs(a.sin_port) == s_hub_fwd_from) break;
++        }
++        n -= P2P_FWD_HDR;
++        if ((uint32_t)n > len) n = (int)len;
++        memcpy(GUEST_PTR(EA(buf), char*), in + P2P_FWD_HDR, (size_t)n);
++        memset(&a, 0, sizeof(a));
++        a.sin_family = AF_INET;
++        memcpy(&a.sin_addr, in, 4);
++        a.sin_port = htons((uint16_t)(in[4] << 8 | in[5]));
++        if (net_trace()) trace("recvfrom", s, n, &a);
++        write_sockaddr(EA(from), EA(fromlen), &a);
++        if (from) vm_write16(EA(from) + 8, (uint16_t)(in[6] << 8 | in[7]));   /* the sender's vport */
++        return n;
++    }
++
+     /* psnr's own packets (probe replies, peers' punches) are consumed here;
+      * the title only ever sees its own traffic. */
+     do {
+@@ -792,7 +959,13 @@ int32_t sys_net_bnet_getsockname(int32_t s, sys_net_sockaddr* addr, uint32_t* ad
+     if (!valid_socket(s)) return fail(SYS_NET_EBADF);
+     if (getsockname(s_sockets[s].host_fd, (struct sockaddr*)&a, &len) == HOST_SOCKET_ERROR)
+         return host_fail();
++    if (s_sockets[s].p2p && !s_sockets[s].stream && s_sockets[s].fwd_port) {
++        a.sin_addr.s_addr = htonl(INADDR_ANY);        /* the title's view: the P2P port and its vport */
++        a.sin_port = htons(np_psnr_p2p_port());
++    }
+     write_sockaddr(EA(addr), EA(addrlen), &a);
++    if (addr && s_sockets[s].p2p && !s_sockets[s].stream && s_sockets[s].fwd_port)
++        vm_write16(EA(addr) + 8, s_sockets[s].vport);
+     return 0;
+ }
+ 
 diff --git a/libs/spurs/cellFiber.c b/libs/spurs/cellFiber.c
 index 3673985..9106980 100644
 --- a/libs/spurs/cellFiber.c
@@ -33172,7 +33771,7 @@ index 4b7df8c5..e74674e3 100644
  
  #endif /* PS3_LOG_H */
 diff --git a/runtime/spu/spu_channels.c b/runtime/spu/spu_channels.c
-index 5fc50208..b2cb61eb 100644
+index 5fc50208..b3d95458 100644
 --- a/runtime/spu/spu_channels.c
 +++ b/runtime/spu/spu_channels.c
 @@ -57,6 +57,9 @@ static uint64_t spu_host_ns(void)
@@ -34203,7 +34802,7 @@ index 5fc50208..b2cb61eb 100644
      WakeAllConditionVariable((CONDITION_VARIABLE*)&ctx->ch_wait_cv);
  }
  
-@@ -1217,6 +1649,332 @@ static void spu_ch_wait(spu_context* ctx, uint32_t channel, const char* op)
+@@ -1217,6 +1649,360 @@ static void spu_ch_wait(spu_context* ctx, uint32_t channel, const char* op)
      ctx->status = SPU_STATUS_RUNNING;
  }
  
@@ -34437,14 +35036,23 @@ index 5fc50208..b2cb61eb 100644
 + * holder, skipped the wake: up to one re-poll late.) A-B-A of a queue cursor within one wait
 + * cannot happen (the queue would have to wrap while nobody pops it). The 1 ms re-poll and the cap
 + * are fix 144's (SPU_LR_WAIT_POLL_MS / _MAX_MS).
-+ * SPU_DISPQ_WAIT=1 on, =0 off; unset = on only when fix 132's hot cores are not reserved (fewer
-+ * than 8 physical cores, or DES_DISPQ_NATIVE=0, under which the dispatcher never claims its core):
-+ * with its own core the dispatcher's spin takes nothing from anyone, and the
-+ * wake latency would be paid for nothing. SPU_DISPQ_SPIN_US (default 200) spin before sleeping, so
++ * SPU_DISPQ_WAIT=1 on, =0 off, =2 adaptive; unset = on when fix 132's hot cores are not reserved
++ * (fewer than 8 physical cores, or DES_DISPQ_NATIVE=0, under which the dispatcher never claims its
++ * core), adaptive when they are. Adaptive (GitHub issue #59): with its own core the dispatcher's spin
++ * takes nothing from other threads, and sleeping costs wake latency in a busy scene (Latria uncapped
++ * on a 5800X under Proton: 63.7 -> 59.3 fps with it always on) -- but it is still a core at 100% for
++ * the whole run, the title screen included (1.7 cores there instead of 0.7), which on a laptop with
++ * boost is heat. So it spins only while it is busy: per 200 ms window, the share of time it spent
++ * waiting on an empty queue; above 85% it sleeps (spin SPU_DISPQ_SPIN_US, then wait), below 70%
++ * it spins until work comes, never sleeping (the gap between the two keeps it from flapping). SPU_DISPQ_SPIN_US (default 200) spin before sleeping, so
 + * gaps inside HighGraphics' bursts never sleep. Stats: SPU_LR_WAIT_STATS=1 ("dispq img1" line).
 + * ===========================================================================*/
-+static volatile int s_dqw_state;               /* 0 = not decided, 1 = off, 2 = on, 3 = being decided */
++static volatile int s_dqw_state;               /* 0 = not decided, 1 = off, 2 = on, 3 = being decided,
++                                                * 4 = adaptive */
 +static uint64_t s_dqw_spin_ns;
++/* adaptive: the dispatcher is one thread, so plain statics */
++static uint64_t s_dqa_win_t0, s_dqa_win_wait;
++static int s_dqa_sleep;                        /* 1 = idle: sleep after the spin; 0 = busy: spin only */
 +
 +static SPU_NOINLINE_COLD void spu_dqw_cfg(void)
 +{
@@ -34454,18 +35062,18 @@ index 5fc50208..b2cb61eb 100644
 +    const char* nat = getenv("DES_DISPQ_NATIVE");
 +    const int hot = ps3_hot_cores_reserved() && !(nat && nat[0] == '0');
 +#ifdef _WIN32
-+    const int on = e ? e[0] == '1' : !hot;
++    const int on = e ? (e[0] == '1' ? 1 : e[0] == '2' ? 2 : 0) : !hot ? 1 : 2;
 +#else
-+    const int on = e && e[0] == '1';   /* measured on Windows only: opt-in elsewhere */
++    const int on = e ? (e[0] == '1' ? 1 : e[0] == '2' ? 2 : 0) : 0;   /* measured on Windows only: opt-in elsewhere */
 +#endif
 +    e = getenv("SPU_DISPQ_SPIN_US");
 +    int us = e ? atoi(e) : 200;
 +    if (us < 0) us = 0;
 +    if ((uint64_t)us * 1000u > s_lrw_max_ns) us = (int)(s_lrw_max_ns / 1000u);
 +    s_dqw_spin_ns = (uint64_t)us * 1000u;
-+    fprintf(stderr, "[dispq-wait] fix 145 %s: spin %d us (%s)\n", on ? "on" : "off", us,
++    fprintf(stderr, "[dispq-wait] fix 145 %s: spin %d us (%s)\n", on == 2 ? "adaptive" : on ? "on" : "off", us,
 +            getenv("SPU_DISPQ_WAIT") ? "SPU_DISPQ_WAIT" : hot ? "hot cores reserved" : "no hot cores / not Windows");
-+    __atomic_store_n(&s_dqw_state, on ? 2 : 1, __ATOMIC_RELEASE);
++    __atomic_store_n(&s_dqw_state, on == 2 ? 4 : on ? 2 : 1, __ATOMIC_RELEASE);
 +}
 +
 +static inline int spu_dqw_done(spu_context* ctx)
@@ -34490,15 +35098,17 @@ index 5fc50208..b2cb61eb 100644
 +        }
 +        while ((st = __atomic_load_n(&s_dqw_state, __ATOMIC_ACQUIRE)) == 0 || st == 3) YieldProcessor();
 +    }
-+    if (st == 2 && !yz_lockstep_enabled() && ctx->event_mask == 0x400u && ctx->resv_valid && vm_base &&
++    if ((st == 2 || st == 4) && !yz_lockstep_enabled() && ctx->event_mask == 0x400u && ctx->resv_valid && vm_base &&
 +        ctx->resv_ea && !spu_dqw_done(ctx)) {
 +        const uint64_t t0 = spu_host_ns();
 +        const uint64_t ft_t0 = PS3_FT_ON() ? ps3_ft_now() : 0;
 +        int how = 0;
++        /* adaptive and busy: spin until work comes, as with the wait off (no wake latency) */
++        const int spin_only = st == 4 && !s_dqa_sleep;
 +        for (;;) {   /* spin */
 +            for (int k = 0; k < 16; k++) YieldProcessor();
 +            if (spu_dqw_done(ctx)) break;
-+            if (spu_host_ns() - t0 >= s_dqw_spin_ns) { how = -1; break; }
++            if (!spin_only && spu_host_ns() - t0 >= s_dqw_spin_ns) { how = -1; break; }
 +        }
 +        int64_t lat = -1;
 +        if (how < 0) {   /* sleep */
@@ -34529,6 +35139,23 @@ index 5fc50208..b2cb61eb 100644
 +                ps3_ft_span(PS3_FT_SPU_WAIT, ctx->spu_id, SPU_RdEventStat, ctx->pc & SPU_LS_MASK, ft_t0, ft_t1);
 +        }
 +        if (s_lrw_stats) spu_lrw_note(4, how < 0 ? 3 : how, spu_host_ns() - t0, lat);
++        if (st == 4) {   /* adaptive: this window's waiting share decides how the next waits go */
++            const uint64_t now = spu_host_ns();
++            if (!s_dqa_win_t0) s_dqa_win_t0 = t0;
++            s_dqa_win_wait += now - t0;
++            const uint64_t win = now - s_dqa_win_t0;
++            if (win >= 200000000ull) {
++                const uint64_t pct = s_dqa_win_wait * 100u / win;
++                const int was = s_dqa_sleep;
++                if (!s_dqa_sleep && pct > 85) s_dqa_sleep = 1;
++                else if (s_dqa_sleep && pct < 70) s_dqa_sleep = 0;
++                if (s_lrw_stats && was != s_dqa_sleep)
++                    fprintf(stderr, "[dispq-wait] adaptive: %s (waiting %llu%% of the last %llu ms)\n",
++                            s_dqa_sleep ? "idle, sleeps" : "busy, spins", (unsigned long long)pct,
++                            (unsigned long long)(win / 1000000u));
++                s_dqa_win_t0 = now; s_dqa_win_wait = 0;
++            }
++        }
 +    }
 +    return spu_rdch(ctx, SPU_RdEventStat);   /* unchanged: the guest reads what it read before */
 +}
@@ -34536,7 +35163,7 @@ index 5fc50208..b2cb61eb 100644
  /* ===========================================================================
   * Channel read (returns value in the preferred word slot)
   * ===========================================================================*/
-@@ -1234,6 +1992,40 @@ u128 spu_rdch(spu_context* ctx, uint32_t channel)
+@@ -1234,6 +2020,40 @@ u128 spu_rdch(spu_context* ctx, uint32_t channel)
       * raise above), but only block it when the SPU has actually enabled events
       * (event_mask != 0) -- a masked-off read must return 0 immediately, not
       * park forever. RdInMbox/RdSigNotify park on their PPU producers. */
@@ -34577,7 +35204,7 @@ index 5fc50208..b2cb61eb 100644
      if (channel == SPU_RdInMbox || channel == SPU_RdSigNotify1 || channel == SPU_RdSigNotify2)
          spu_ch_wait(ctx, channel, "rdch");
      else if (channel == SPU_RdEventStat && ctx->event_mask != 0)
-@@ -1298,7 +2090,21 @@ u128 spu_rdch(spu_context* ctx, uint32_t channel)
+@@ -1298,7 +2118,21 @@ u128 spu_rdch(spu_context* ctx, uint32_t channel)
          break;
      }
      case SPU_RdEventMask:   v = ctx->event_mask;                        break;
@@ -34600,7 +35227,7 @@ index 5fc50208..b2cb61eb 100644
      /* CBEA 9.8: numeric bit 0 is interrupt-enable, independent of run status.
       * This runtime models nonisolated SPUs, so the isolation bit stays clear. */
      case SPU_RdMachStat:    v = ctx->int_enable & 1u; break;
-@@ -1887,14 +2693,35 @@ static int spu_ovl_ea_known(uint32_t ea)
+@@ -1887,14 +2721,35 @@ static int spu_ovl_ea_known(uint32_t ea)
      return 1;   /* full (cannot happen): never filter */
  }
  
@@ -34637,7 +35264,7 @@ index 5fc50208..b2cb61eb 100644
      }
  }
  
-@@ -2067,11 +2894,13 @@ static int spu_taskset_resident_image(const spu_context* ctx)
+@@ -2067,11 +2922,13 @@ static int spu_taskset_resident_image(const spu_context* ctx)
  void spu_overlay_register_sig(const uint8_t sig[16], int image_id)
  {
      if (s_ovl_src_count < SPU_OVL_SRC_MAX) {
@@ -34652,7 +35279,7 @@ index 5fc50208..b2cb61eb 100644
      }
  }
  
-@@ -2083,13 +2912,14 @@ void spu_overlay_register_sig(const uint8_t sig[16], int image_id)
+@@ -2083,13 +2940,14 @@ void spu_overlay_register_sig(const uint8_t sig[16], int image_id)
   * keeps in its own data can be lifted. A body larger than one DMA arrives as
   * consecutive GETs (contiguous EA and LS); those are appended to the same
   * file. One file per source EA: ovl_<ea>.bin. */
@@ -34671,7 +35298,7 @@ index 5fc50208..b2cb61eb 100644
      static uint32_t s_seen[256]; static unsigned s_n;
      static SPU_TLS uint32_t t_src, t_next_ea, t_next_lsa;
      FILE* f = NULL; char path[512];
-@@ -2115,7 +2945,9 @@ static void spu_ovl_dump(spu_context* ctx, uint32_t ea, uint32_t lsa, const uint
+@@ -2115,7 +2973,9 @@ static void spu_ovl_dump(spu_context* ctx, uint32_t ea, uint32_t lsa, const uint
  void spu_lockguard_check(spu_context* ctx, uint32_t ea, const uint8_t* src, uint32_t size, const char* what)
  {
      static int64_t s_g = -2;
@@ -34682,7 +35309,7 @@ index 5fc50208..b2cb61eb 100644
      if (s_g < 0 || !vm_base) return;
      uint32_t g = (uint32_t)s_g;
      if (g < ea || g + 4 > ea + size) return;
-@@ -2148,6 +2980,7 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
+@@ -2148,6 +3008,7 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
          }
      }
      int nsrc = __atomic_load_n(&s_ovl_src_count, __ATOMIC_ACQUIRE);
@@ -34690,7 +35317,7 @@ index 5fc50208..b2cb61eb 100644
      if (size < 512 && !spu_ovl_ea_known(ea)) return;
      for (int i = 0; i < nsrc; i++) {
          const spu_ovl_src* o = &s_ovl_src[i];
-@@ -2275,9 +3108,8 @@ void spu_spurs_taskset_syscall(spu_context* ctx)   /* non-static: also called by
+@@ -2275,9 +3136,8 @@ void spu_spurs_taskset_syscall(spu_context* ctx)   /* non-static: also called by
       * the real task entry -- so image 22 cannot halt on the first one. But a task
       * that has since done work and calls EXIT again means it: returning there makes
       * it re-enter and spin (observed: 6x num=0 from link 0x26E18 once the task is
@@ -34702,7 +35329,7 @@ index 5fc50208..b2cb61eb 100644
      if (num == 0 && ctx->image_id == 22 && !getenv("YDKJ_CRI_EXIT_HALT")) {
          if (s_exit_seen++ == 0) { ctx->gpr[3]._u32[0] = 0; return; }   /* bootstrap */
          { static int _n = 0; if (PS3_LOG_FIRST(_n, 8))
-@@ -2372,6 +3204,28 @@ void spu_spurs_taskset_syscall(spu_context* ctx)   /* non-static: also called by
+@@ -2372,6 +3232,28 @@ void spu_spurs_taskset_syscall(spu_context* ctx)   /* non-static: also called by
          ctx->gpr[3]._u32[0] = 0;
          return;
      }
@@ -34731,7 +35358,7 @@ index 5fc50208..b2cb61eb 100644
      /* EXIT(0, cri bootstrap)/YIELD(1)/POLL(3)/RECV_WKL_FLAG(4):
       * report success and resume (return -> lifted caller continues at its link). */
      ctx->gpr[3]._u32[0] = 0;
-@@ -3316,4 +4170,15 @@ void spu_trace_rt(spu_context* ctx, uint32_t rt)
+@@ -3316,4 +4198,15 @@ void spu_trace_rt(spu_context* ctx, uint32_t rt)
  
  #ifdef __cplusplus
  }

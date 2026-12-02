@@ -71,12 +71,47 @@ if [ "${DES_BOSS_RUSH:-}" = 1 ]; then
   "$D/.venv/bin/python" "$D/tools/make_boss_rush.py" ||
     die "Boss rush: game_bossrush could not be made from your game files (the messages above say why)."
 fi
+# DES_COOP=host|join: seamless co-op, as in PLAY.bat / linux/play.sh (docs/COOP.md) -- game_coop, made from
+# game/ by tools/make_coop.py (hard links), and saves of its own in coop/gamedata, a copy of your normal saves the
+# first time. Host: this game is the server (TCP + UDP port 36100, and the game's UDP port 3658). Join:
+# DES_COOP_JOIN=<the host's address>.
+# Co-op is off (DES_COOP and DES_COOP_JOIN cleared, so nothing below or in the game sees them) with boss rush, and
+# when DES_COOP is anything but host / join.
+case "${DES_COOP:-}" in
+  [Hh][Oo][Ss][Tt]|[Jj][Oo][Ii][Nn]) [ "${DES_BOSS_RUSH:-}" != 1 ] || unset DES_COOP DES_COOP_JOIN ;;
+  *) unset DES_COOP DES_COOP_JOIN ;;
+esac
+if [ -n "${DES_COOP:-}" ]; then
+  case "$DES_COOP" in [Hh][Oo][Ss][Tt]) PSNR_SERVER=127.0.0.1 ;;
+    *) [ -n "${DES_COOP_JOIN:-}" ] || die "Co-op: Join needs the host's address (the launcher's Co-op box)."
+       PSNR_SERVER="$DES_COOP_JOIN" ;; esac
+  [ -x "$D/.venv/bin/python" ] || die "Co-op needs the setup's Python (.venv): run mac/rebuild.sh venv."
+  "$D/.venv/bin/python" "$D/tools/make_coop.py" ||
+    die "Co-op: game_coop could not be made from your game files (the messages above say why)."
+  DES_GAME=game_coop
+  # The first time: a copy of the normal saves, made in coop/gamedata.tmp and renamed when it is complete, so a
+  # copy cut short (full disk) is never taken for the co-op saves. No normal saves yet: the game makes the folder
+  # (cellSaveData / sceNpTrophy create PS3_GAMEDATA_ROOT and its subfolders when they first need them).
+  if [ ! -d "$D/coop/gamedata" ] && [ -d "$D/gamedata" ]; then
+    if ! { rm -rf "$D/coop/gamedata.tmp" && mkdir -p "$D/coop" && cp -RH "$D/gamedata" "$D/coop/gamedata.tmp" &&
+           mv "$D/coop/gamedata.tmp" "$D/coop/gamedata"; }; then
+      rm -rf "$D/coop/gamedata.tmp"
+      die "Co-op: your saves could not be copied to coop/gamedata (is the disk full?). Your normal saves are untouched."
+    fi
+  fi
+  export PS3_GAMEDATA_ROOT="$D/coop/gamedata" PS3_NET_ONLINE=1 DES_COOP_AUTO=1 PSNR_SERVER
+  export PS3_NP_ONLINE_ID="${DES_NAME:-${USER:-Player}}"
+  # the server connection is retried in the background: the guest may start before the host
+  export PSNR_RECONNECT=1
+  unset DES_COOP_MAILBOX
+fi
 EBOOT="$D/$DES_GAME/PS3_GAME/USRDIR/EBOOT.elf"
 [ -f "$EBOOT" ] || die "no $DES_GAME/PS3_GAME/USRDIR/EBOOT.elf. Run the setup steps first (docs/MACOS.md)."
 
 export PS3_TITLE="Demon's Souls (ps3recomp)"
 [ "$DES_GAME" = game_remaster ] && PS3_TITLE="Demon's Souls (ps3recomp) - PC Remaster mod"
 [ "${DES_BOSS_RUSH:-}" = 1 ] && PS3_TITLE="Demon's Souls (ps3recomp) - Boss rush"
+[ "$DES_GAME" = game_coop ] && PS3_TITLE="Demon's Souls (ps3recomp) - Co-op"
 LOGS=${DES_LOG_DIR:-$D/logs}
 # (a test run moves these, and PS3_GAMEDATA_ROOT for the saves, into its own folder)
 export PS3_HDD0_ROOT="${PS3_HDD0_ROOT:-$D/hdd0}" PS3_HDD1_ROOT="${PS3_HDD1_ROOT:-$D/hdd1}" PS3_DEV_FLASH="${PS3_DEV_FLASH:-$D/no_flash}"
@@ -87,6 +122,7 @@ export PS3_HDD0_ROOT="${PS3_HDD0_ROOT:-$D/hdd0}" PS3_HDD1_ROOT="${PS3_HDD1_ROOT:
 rm -rf "${PS3_HDD1_ROOT:?}/cache"
 mkdir -p "$PS3_HDD0_ROOT" "$PS3_HDD1_ROOT" "$PS3_DEV_FLASH" "$LOGS"
 export GCM_NO_TITLE_RECYCLE=1 PS3_NP_STRICT_OFFLINE=1 SPU_INTERP_UNLIFTED=1 SPURS_JC_EVENTS=0
+[ "$DES_GAME" = game_coop ] && unset PS3_NP_STRICT_OFFLINE   # co-op is online
 # The SPU command dispatcher sleeps while its queue is empty (NOTES fix 145; off by default outside
 # Windows because it was only measured there). On an M2 Pro: the same 60 fps with about half a core
 # less (NOTES fix 301). SPU_DISPQ_WAIT=0 is the old spin.

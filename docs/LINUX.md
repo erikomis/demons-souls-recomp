@@ -35,15 +35,19 @@ Vulkan renderer and no Proton (faster on the Steam Deck): see [LINUX_NATIVE.md](
 1. Download `DemonsSoulsRecomp-Setup-x86_64.AppImage` (GitHub → Actions → "Linux AppImage" → the
    newest run → Artifacts; it is a zip with the AppImage inside), and make it executable
    (right-click → Properties → Permissions → "Is executable", or `chmod +x`).
-2. Run it. A terminal window opens and asks for your disc image (a file picker, or drag the file into
-   the window), then for the disc key if needed. Everything goes into `~/DemonsSoulsRecomp`
-   (set `DS_HOME=/other/folder` to put it elsewhere, e.g. on an SD card).
+2. Run it. A terminal window opens and first asks where to set the game up (about 15 GB; press Enter
+   for `~/DemonsSoulsRecomp`, or type another folder, e.g. on an SD card); it remembers the answer. Then it
+   asks for your disc image (a file picker, or drag the file into the window), and for the disc key if
+   needed. To change the folder later: `./DemonsSoulsRecomp-Setup-x86_64.AppImage folder` (your files are
+   not moved: move them yourself to keep that setup). `DS_HOME=/other/folder` still picks a folder for one
+   start. Use a drive with a Linux file system (ext4, btrfs: the Steam Deck formats SD cards that way);
+   on an exFAT / NTFS drive Proton may not start the game.
 3. It works through the same six steps as `SETUP.bat`: extract the game files, decrypt the EBOOT (keys from
    RPCS3's source), fetch ps3recomp and apply this repo's patches, recompile the game code, apply the port's
    edits, build `DemonsSoulsRecomp.exe`. On the way it asks before each download.
 4. Then it offers to start the game. The first start sets up Proton (a few hundred MB download).
 5. To play later, run the AppImage again (it checks for updates to the patches and only rebuilds what
-   changed), or `~/DemonsSoulsRecomp/linux/play.sh`.
+   changed), or `linux/play.sh` in the game's folder.
 
 Settings are the same environment variables as on Windows: `DES_FPS=30|50|60|unlimited|31-240`
 (a Steam Deck defaults to 30), `DES_MOVIES=0` (skip movies), `DES_NAME=<name>`, `DES_RECORD=0`,

@@ -3852,6 +3852,25 @@ Don't run ps3recomp tools with `-P`/`-I`: they import sibling modules from their
        store to link); mac/launcher cargo test 70 / 70. Not checked on this merge: the game itself (2x on the
        window, MetalFX at 2x, texture packs, long sessions).
 
+306. **An idle dispatcher sleeps: the title screen no longer keeps a core at 100% (adaptive fix 145; Power saving
+   option; GitHub issue #59, 2026-11-29, RTX 3070 / 5800X PC, Windows build through Proton):**
+   - **Report:** a laptop (i7-14650HX) ran at 95 C with its CPU boost on, even before loading a save.
+   - **Measured** (headless, 60 fps as PLAY.bat, per-thread CPU over 60 s): title screen 1.72 cores, of which the
+     SPU command dispatcher ("spu job") 99.6%: fix 145's empty-queue sleep is off whenever fix 132 reserved hot
+     cores (it has a core of its own, so its spin takes nothing from other threads) -- but it is still a core at
+     100% for the whole run. Standing in 1-1: 4.1 cores, dispatcher 99.4%. Fix 145 always on: title 0.73 cores
+     (dispatcher 5.7%), but Latria 4-2 uncapped 63.4-63.9 -> 58.8-59.6 fps (3 runs each), the wake latency.
+   - **Fix:** a third mode, adaptive, the default where fix 145 was off (spu_channels.c, SPU_DISPQ_WAIT=2): per
+     200 ms window the share of time the dispatcher waited on an empty queue; above 85% it sleeps (spin
+     SPU_DISPQ_SPIN_US, then wait, as fix 145), below 70% it spins until work comes and never sleeps.
+     SPU_DISPQ_WAIT=0 is the old spin, =1 always sleeps. Result: title 0.76 cores ("idle, sleeps (waiting 99%)");
+     Latria uncapped 63.9 / 64.4 / 64.0 fps against 64.0 / 64.3 / 63.2 with the old spin (same); standing in 1-1
+     at 60 fps it stays mostly busy (waiting ~45%, a short idle stretch now and then): 4.07 cores, no change there.
+   - **Power saving (laptops):** a launcher option (Windows; DES_POWER_SAVE=1 in PLAY.bat / linux/play.sh) sets
+     SPU_DISPQ_WAIT=1: the dispatcher sleeps whenever its queue is empty, in play too -- cooler, up to ~6% fewer
+     frames in the heaviest areas. macOS and native Linux already default to SPU_DISPQ_WAIT=1.
+   - Not measured on Windows or an Intel laptop; the audio mixer's ~21% of a core with sound muted is still open.
+
 150. **Branch dispq-batch, opt-in: the SPU dispatcher takes the rest of a fetched queue line without re-reserving
      (DES_DISPQ_BATCH=1); 1-1 walk 24.7 -> 29.2 real pictures a second with frame skip off (2026-11-12, GTX 1070
      Max-Q laptop, i7-8750H):**
