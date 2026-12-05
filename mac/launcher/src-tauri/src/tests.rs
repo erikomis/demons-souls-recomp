@@ -408,6 +408,17 @@ fn window_picture_and_mods_reach_the_environment() {
     fs::remove_dir_all(&port).unwrap();
 }
 
+/// "auto" is passed only to a build that has it; an older one stays native.
+#[test]
+fn res_scale_auto() {
+    let st = Settings { res_scale: "auto".into(), ..Default::default() };
+    let e = env_of(&st, &InputEnv::default(), &all_features());
+    assert_eq!(e.get("PS3_RES_SCALE").map(String::as_str), Some("auto"));
+    let mut old = all_features();
+    old.remove("PS3_RES_SCALE=auto");
+    assert!(!env_of(&st, &InputEnv::default(), &old).contains_key("PS3_RES_SCALE"));
+}
+
 #[test]
 fn screen_names() {
     assert_eq!(parse_screens("[\"Built-in Retina Display\",\"DELL U2720Q\"]\n"), vec!["Built-in Retina Display", "DELL U2720Q"]);

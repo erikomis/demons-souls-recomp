@@ -86,7 +86,7 @@ pub struct Settings {
     /// PS3_VSYNC=0 when off.
     pub vsync: bool,
     /// PS3_RES_SCALE: the internal resolution as a multiple of 1280x720: "" (native), "1.5"
-    /// (1080p), "2" (1440p), "3" (4K).
+    /// (1080p), "2" (1440p), "3" (4K), or "auto" (picked from the screen, when the build has it).
     pub res_scale: String,
     /// PS3_UPSCALE: "" (a plain scale) or "metalfx" (macOS 13+).
     pub upscale: String,
@@ -863,7 +863,13 @@ fn launch_env(s: &Settings, port: Option<&Path>, input: &InputEnv, features: &Fe
         set("PS3_LUT_STRENGTH", format!("{:.2}", s.lut_strength.clamp(0.0, 1.0)));
     }
     // the internal resolution and how it reaches the window
-    if let Some(k) = res_scale_value(&s.res_scale) {
+    if s.res_scale.trim() == "auto" {
+        // The window (or the game, in a window of its own) picks it from the
+        // screen; a build without it stays native.
+        if features.contains("PS3_RES_SCALE=auto") {
+            set("PS3_RES_SCALE", "auto".into());
+        }
+    } else if let Some(k) = res_scale_value(&s.res_scale) {
         set("PS3_RES_SCALE", k);
     }
     if s.upscale == "metalfx" {
@@ -1204,6 +1210,7 @@ const FEATURE_MARKERS: &[&str] = &[
     "PS3_LUT_STRENGTH",
     "PS3_LUT_PRESET",
     "PS3_RES_SCALE",
+    "PS3_RES_SCALE=auto",
     "PS3_UPSCALE",
     "PS3_WINDOW_MODE",
     "PS3_DISPLAY",
