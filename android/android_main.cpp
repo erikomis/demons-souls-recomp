@@ -123,13 +123,54 @@ void rss_kb(long* hwm, long* rss) {
     fclose(f);
 }
 
+// The device's heat for the log, beside the memory line: the thermal status (AThermal, API 30: 0 none,
+// 1 light, 2 moderate, 3 severe ... -- the system throttles from 2 or 3 on), the headroom (API 31: 1.0 =
+// at the throttling point; now and forecast in 10 s; NaN when not supported or asked too often), and
+// the battery temperature (tenths of a degree, from the power supply class when it is readable).
+// Looked up at run time: the APK's minimum is API 29. No effect on the game; a test run reads them.
+struct Thermal {
+    void* mgr = nullptr;
+    int (*status)(void*) = nullptr;
+    float (*headroom)(void*, int) = nullptr;
+};
+Thermal thermal_open() {
+    Thermal t;
+    void* lib = dlopen("libandroid.so", RTLD_NOW);
+    if (!lib) return t;
+    typedef void* (*acquire_t)();
+    const auto acquire = (acquire_t)dlsym(lib, "AThermal_acquireManager");
+    t.status = (int (*)(void*))dlsym(lib, "AThermal_getCurrentThermalStatus");
+    t.headroom = (float (*)(void*, int))dlsym(lib, "AThermal_getThermalHeadroom");
+    t.mgr = acquire ? acquire() : nullptr;
+    return t;
+}
+int battery_decidegrees() {
+    FILE* f = fopen("/sys/class/power_supply/battery/temp", "r");
+    if (!f) return -1000;
+    int v = -1000;
+    if (fscanf(f, "%d", &v) != 1) v = -1000;
+    fclose(f);
+    return v;
+}
+
 void* rss_thread(void*) {
+    Thermal th = thermal_open();
     for (;;) {
         sleep(10);
         long hwm, rss;
         rss_kb(&hwm, &rss);
-        fprintf(stderr, "[mem] VmHWM %ld MB, VmRSS %ld MB\n", hwm / 1024, rss / 1024);
-        LOGI("[mem] VmHWM %ld MB, VmRSS %ld MB", hwm / 1024, rss / 1024);
+        char heat[96] = "";
+        if (th.mgr) {
+            const int st = th.status ? th.status(th.mgr) : -1;
+            const float now = th.headroom ? th.headroom(th.mgr, 0) : -1.0f;
+            const float in10 = th.headroom ? th.headroom(th.mgr, 10) : -1.0f;
+            snprintf(heat, sizeof heat, "; thermal status %d, headroom %.2f (in 10 s %.2f)", st, now, in10);
+        }
+        const int bt = battery_decidegrees();
+        char batt[32] = "";
+        if (bt > -1000) snprintf(batt, sizeof batt, ", battery %.1f C", bt / 10.0);
+        fprintf(stderr, "[mem] VmHWM %ld MB, VmRSS %ld MB%s%s\n", hwm / 1024, rss / 1024, heat, batt);
+        LOGI("[mem] VmHWM %ld MB, VmRSS %ld MB%s%s", hwm / 1024, rss / 1024, heat, batt);
     }
     return nullptr;
 }
