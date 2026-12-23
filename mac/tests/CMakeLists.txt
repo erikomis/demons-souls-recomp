@@ -30,6 +30,11 @@ target_link_libraries(test_vertex_fetch PRIVATE Threads::Threads)
 add_executable(test_subchannels test_subchannels.c engine_host_stubs.c ${VERTEX}
     "${VIDEO}/rsx_draw_engine.c" "${VIDEO}/rsx_texture_layout.c"
     "${VIDEO}/rsx_vp_decompiler.c" "${VIDEO}/rsx_fp_decompiler.c" "${VIDEO}/des_screen.c")
+# runtime/platform/fast_clock.h (the arm64 Linux / Android monotonic clock), forced on for this arm64 host
+add_executable(test_fast_clock test_fast_clock.c)
+target_include_directories(test_fast_clock PRIVATE "${PS3RECOMP_DIR}/runtime/platform")
+target_compile_options(test_fast_clock PRIVATE -UNDEBUG)
+add_test(NAME fast_clock COMMAND test_fast_clock)
 add_executable(test_res_scale test_res_scale.c)
 target_include_directories(test_res_scale PRIVATE "${VIDEO}")
 target_compile_options(test_res_scale PRIVATE -UNDEBUG)
