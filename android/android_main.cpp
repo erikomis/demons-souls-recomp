@@ -463,6 +463,10 @@ extern "C" __attribute__((visibility("default"))) int SDL_main(int, char**) {
     // The SPU command dispatcher (NOTES fixes 145, 150).
     def("DES_DISPQ_BATCH", "1");
     def("SPU_DISPQ_WAIT", "1");
+    // SPU code at round toward zero / flush-to-zero, as the SPU rounds: the single-precision helpers take
+    // one native op per vector instead of the exact emulation (the toolkit's SPU_FLOAT_RZ, bit-identical in
+    // its 446 M-lane test). SPU_FLOAT_RZ=0 in des.ini is the exact emulation.
+    def("SPU_FLOAT_RZ", "1");
     // The cheap report lines (play.sh).
     def("AUDIO_RATE", "1");
     def("DES_STEP_STATS", "1");
